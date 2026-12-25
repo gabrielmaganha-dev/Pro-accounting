@@ -100,6 +100,7 @@ describe('registro de pagamento', () => {
 describe('REGRA: pagamento inválido', () => {
   it.each([
     ['valor zero', { amount: '0' }],
+    ['valor que vira zero ao arredondar', { amount: '0.004' }],
     ['valor negativo', { amount: '-50.00' }],
     ['valor não numérico', { amount: 'cem reais' }],
     ['valor ausente', { amount: undefined }],

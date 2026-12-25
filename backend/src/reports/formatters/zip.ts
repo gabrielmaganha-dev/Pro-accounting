@@ -17,13 +17,23 @@ import { deflateRawSync } from 'node:zlib';
  * QUANDO TROCAR POR UMA BIBLIOTECA: se os relatórios passarem a exigir várias
  * abas com referências entre elas, gráficos embutidos ou formatação
  * condicional. Aí a conta se inverte, e o caminho é substituir apenas
- * `formatters/xlsx.ts` — nada fora dele conhece este arquivo.
+ * `formatters/xlsx.ts`.
+ *
+ * O mesmo escritor embala também os PDFs das faturas de um lote
+ * (`invoice-batch.service.ts`) — por isso o conteúdo pode ser binário.
  */
 
 export interface ZipEntry {
   /** Caminho dentro do arquivo, com barras normais. */
   path: string;
-  content: string;
+  /** Texto (gravado em UTF-8, como os XMLs do .xlsx) ou bytes (um PDF). */
+  content: string | Uint8Array;
+}
+
+/** Bytes da entrada, sem copiar quando já é binária. */
+function entryBytes(content: string | Uint8Array): Buffer {
+  if (typeof content === 'string') return Buffer.from(content, 'utf8');
+  return Buffer.from(content.buffer, content.byteOffset, content.byteLength);
 }
 
 /**
@@ -87,7 +97,7 @@ export function buildZip(entries: ZipEntry[]): Buffer {
 
   for (const entry of entries) {
     const name = Buffer.from(entry.path, 'utf8');
-    const raw = Buffer.from(entry.content, 'utf8');
+    const raw = entryBytes(entry.content);
     const compressed = deflateRawSync(raw);
     const crc = crc32(raw);
 

@@ -1,5 +1,7 @@
 import { vi } from 'vitest';
 
+import type { Settings } from '@/types/settings';
+
 /**
  * API simulada no nível do `fetch`.
  *
@@ -68,13 +70,11 @@ export function fail(
 }
 
 /**
- * Chamadas que o layout autenticado faz em TODA tela: a identidade visual do
- * escritório e o sino de notificações. Respondidas por padrão para cada teste
- * não precisar repeti-las; um teste que queira outro comportamento registra a
- * própria rota, que tem prioridade.
+ * Corpo de `GET /settings`. Os testes de Pix e de permissões trocam só os
+ * campos que interessam: `settingsResponse({ employeesCanIssueInvoices: false })`.
  */
-const LAYOUT_ROUTES: Record<string, RouteHandler> = {
-  'GET /settings': ok({
+export function settingsResponse(overrides: Partial<Settings> = {}) {
+  return {
     settings: {
       id: 'settings',
       companyName: 'Escritório de Teste',
@@ -97,11 +97,29 @@ const LAYOUT_ROUTES: Record<string, RouteHandler> = {
       currency: 'BRL',
       timeZone: 'America/Sao_Paulo',
       dateFormat: 'dd/MM/yyyy',
+      pixEnabled: false,
+      pixKeyType: null,
+      pixKey: null,
+      pixMerchantName: null,
+      pixMerchantCity: null,
+      employeesCanIssueInvoices: true,
+      employeesCanRegisterPayments: true,
       updatedAt: '2026-01-01T00:00:00.000Z',
       updatedBy: null,
-    },
+      ...overrides,
+    } satisfies Settings,
     options: { currencies: ['BRL'], timeZones: ['America/Sao_Paulo'], dateFormats: ['dd/MM/yyyy'] },
-  }),
+  };
+}
+
+/**
+ * Chamadas que o layout autenticado faz em TODA tela: a identidade visual do
+ * escritório e o sino de notificações. Respondidas por padrão para cada teste
+ * não precisar repeti-las; um teste que queira outro comportamento registra a
+ * própria rota, que tem prioridade.
+ */
+const LAYOUT_ROUTES: Record<string, RouteHandler> = {
+  'GET /settings': ok(settingsResponse()),
   'GET /notifications': ok({ items: [], page: 1, pageSize: 10, total: 0, totalPages: 0, unreadCount: 0 }),
 };
 

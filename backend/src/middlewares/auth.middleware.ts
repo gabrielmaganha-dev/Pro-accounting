@@ -115,5 +115,9 @@ function isTokenOlderThanPassword(issuedAt: number | undefined, changedAt: Date)
   // como suspeito: não dá para provar que é posterior à troca.
   if (typeof issuedAt !== 'number') return true;
 
-  return issuedAt < Math.floor(changedAt.getTime() / 1000);
+  // O "- 1" cobre o arredondamento do PostgreSQL: `timestamp(3)` grava
+  // 10:00:00.9996 como 10:00:01.000, e o token emitido no mesmo instante
+  // (iat = 10:00:00) seria recusado. Um carimbo exato no milissegundo zero
+  // passa a tolerar o segundo anterior — mesma brecha de menos de um segundo.
+  return issuedAt < Math.floor((changedAt.getTime() - 1) / 1000);
 }

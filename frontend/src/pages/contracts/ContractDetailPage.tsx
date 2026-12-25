@@ -61,6 +61,7 @@ import {
   useDeleteContract,
   useUpdateContractStatus,
 } from '@/hooks/use-contracts';
+import { useInvoicePermissions } from '@/hooks/use-settings';
 import { cn } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import { CONTRACT_STATUS_HINTS } from '@/types/contract';
@@ -479,6 +480,7 @@ function Field({
  * quer conferir o valor mensal, não percorrer a cobrança toda.
  */
 function InvoicesTab({ contractId }: { contractId: string }) {
+  const { canIssueInvoices } = useInvoicePermissions();
   const navigate = useNavigate();
   const [status, setStatus] = useState<EffectiveInvoiceStatus | undefined>(undefined);
   const [page, setPage] = useState(1);
@@ -545,7 +547,7 @@ function InvoicesTab({ contractId }: { contractId: string }) {
             }
             icon={ReceiptText}
             compact
-            {...(status
+            {...(status || !canIssueInvoices
               ? {}
               : {
                   action: (

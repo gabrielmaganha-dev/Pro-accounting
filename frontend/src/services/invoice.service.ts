@@ -5,6 +5,9 @@ import type {
   InvoiceHistoryEntry,
   InvoiceListFilters,
   InvoicePayload,
+  InvoicePix,
+  InvoiceSummaryFilters,
+  InvoiceSummaryTotals,
   Payment,
   PaymentPayload,
 } from '@/types/invoice';
@@ -38,6 +41,22 @@ export async function listInvoices(
     `/invoices${buildQuery(filters)}`,
     signal ? { signal } : {},
   );
+}
+
+/** Totais do recorte filtrado — os mesmos filtros da listagem, sem paginação. */
+export async function getInvoiceSummary(
+  filters: InvoiceSummaryFilters,
+  signal?: AbortSignal,
+): Promise<InvoiceSummaryTotals> {
+  return apiRequest<InvoiceSummaryTotals>(
+    `/invoices/summary${buildQuery(filters)}`,
+    signal ? { signal } : {},
+  );
+}
+
+/** QR Code e "copia e cola" do Pix estático, ou o motivo de não haver. */
+export async function getInvoicePix(id: string, signal?: AbortSignal): Promise<InvoicePix> {
+  return apiRequest<InvoicePix>(`/invoices/${id}/pix`, signal ? { signal } : {});
 }
 
 export async function getInvoice(id: string, signal?: AbortSignal): Promise<Invoice> {

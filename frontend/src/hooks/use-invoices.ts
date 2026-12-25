@@ -10,6 +10,8 @@ import {
   deleteInvoice,
   getInvoice,
   getInvoiceHistory,
+  getInvoicePix,
+  getInvoiceSummary,
   getNextInvoiceNumber,
   listInvoicePayments,
   listInvoices,
@@ -18,7 +20,12 @@ import {
   updateInvoice,
   updateInvoiceStatus,
 } from '@/services/invoice.service';
-import type { InvoiceListFilters, InvoicePayload, PaymentPayload } from '@/types/invoice';
+import type {
+  InvoiceListFilters,
+  InvoicePayload,
+  InvoiceSummaryFilters,
+  PaymentPayload,
+} from '@/types/invoice';
 
 /**
  * Fábrica de chaves de cache.
@@ -32,6 +39,10 @@ export const invoiceKeys = {
   all: ['invoices'] as const,
   lists: () => [...invoiceKeys.all, 'list'] as const,
   list: (filters: InvoiceListFilters) => [...invoiceKeys.lists(), filters] as const,
+  summaries: () => [...invoiceKeys.all, 'summary'] as const,
+  summary: (filters: InvoiceSummaryFilters) => [...invoiceKeys.summaries(), filters] as const,
+  pixAll: () => [...invoiceKeys.all, 'pix'] as const,
+  pix: (id: string) => [...invoiceKeys.pixAll(), id] as const,
   details: () => [...invoiceKeys.all, 'detail'] as const,
   detail: (id: string) => [...invoiceKeys.details(), id] as const,
   history: (id: string, page: number) => [...invoiceKeys.all, 'history', id, page] as const,
@@ -46,6 +57,35 @@ export function useInvoices(filters: InvoiceListFilters) {
     // Mantém a página anterior visível enquanto a próxima carrega, em vez de
     // piscar um esqueleto a cada clique na paginação.
     placeholderData: (previous) => previous,
+  });
+}
+
+/**
+ * Totais do recorte filtrado (a receber, vencido, recebido).
+ *
+ * Mesmos filtros da listagem, sem página nem ordem: o total responde "quanto
+ * vale TUDO o que este filtro encontrou", não só os 20 da página.
+ */
+export function useInvoiceSummary(filters: InvoiceSummaryFilters) {
+  return useQuery({
+    queryKey: invoiceKeys.summary(filters),
+    queryFn: ({ signal }) => getInvoiceSummary(filters, signal),
+    placeholderData: (previous) => previous,
+  });
+}
+
+/**
+ * Pix estático da fatura.
+ *
+ * O valor do QR Code é o SALDO em aberto: muda a cada pagamento registrado ou
+ * estornado. Por isso a chave fica sob `invoiceKeys.all` e é invalidada junto
+ * com a ficha — um QR com o valor antigo cobraria a mais.
+ */
+export function useInvoicePix(id: string | undefined) {
+  return useQuery({
+    queryKey: invoiceKeys.pix(id ?? ''),
+    queryFn: ({ signal }) => getInvoicePix(id as string, signal),
+    enabled: Boolean(id),
   });
 }
 
@@ -98,17 +138,19 @@ function errorMessage(error: unknown, fallback: string): string {
 /**
  * Invalida tudo que uma fatura alterada afeta.
  *
- * Uma fatura aparece em seis lugares: a listagem, a própria ficha, a ficha do
- * CLIENTE (aba Faturas e resumo financeiro), a ficha do CONTRATO (idem), o
- * histórico de PAGAMENTOS e o painel. Sem invalidar os seis, registrar um
- * pagamento deixaria a ficha do cliente exibindo "Atrasado" e o histórico de
- * pagamentos sem o lançamento, até alguém recarregar a página.
+ * Uma fatura aparece em seis lugares: a listagem (e seus totais), a própria
+ * ficha (e o Pix dela), a ficha do CLIENTE (aba Faturas e resumo financeiro), a
+ * ficha do CONTRATO (idem), o histórico de PAGAMENTOS e o painel. Sem invalidar
+ * os seis, registrar um pagamento deixaria a ficha do cliente exibindo
+ * "Atrasado" e o histórico de pagamentos sem o lançamento, até alguém
+ * recarregar a página.
  */
 function useInvoiceInvalidation() {
   const queryClient = useQueryClient();
 
   return (id?: string) => {
     void queryClient.invalidateQueries({ queryKey: invoiceKeys.lists() });
+    void queryClient.invalidateQueries({ queryKey: invoiceKeys.summaries() });
     void queryClient.invalidateQueries({ queryKey: clientKeys.all });
     void queryClient.invalidateQueries({ queryKey: contractKeys.all });
     void queryClient.invalidateQueries({ queryKey: paymentKeys.all });
@@ -118,6 +160,7 @@ function useInvoiceInvalidation() {
       void queryClient.invalidateQueries({ queryKey: invoiceKeys.detail(id) });
       void queryClient.invalidateQueries({ queryKey: [...invoiceKeys.all, 'history', id] });
       void queryClient.invalidateQueries({ queryKey: invoiceKeys.payments(id) });
+      void queryClient.invalidateQueries({ queryKey: invoiceKeys.pix(id) });
     }
   };
 }

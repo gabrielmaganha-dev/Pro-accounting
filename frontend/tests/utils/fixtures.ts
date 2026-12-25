@@ -97,6 +97,23 @@ export function invoiceFixture(overrides: Partial<Invoice> = {}): Invoice {
     },
     contractId: null,
     contract: null,
+    competence: null,
+    batch: null,
+    clientSnapshot: {
+      name: 'Padaria Pão Quente Ltda',
+      companyName: 'Pão Quente',
+      cpfCnpj: '11222333000181',
+      email: 'financeiro@paoquente.com.br',
+      street: 'Avenida Paulista',
+      number: '1000',
+      complement: null,
+      neighborhood: 'Bela Vista',
+      city: 'São Paulo',
+      state: 'SP',
+      zipCode: '01310100',
+      capturedAt: '2026-09-01T12:00:00.000Z',
+    },
+    contractSnapshot: null,
     ...overrides,
   };
 }

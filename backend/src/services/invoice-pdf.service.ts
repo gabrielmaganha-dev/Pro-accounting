@@ -1,10 +1,16 @@
 import { prisma } from '../config/prisma.js';
 import { DEFAULT_LOGO_PNG_BASE64 } from '../documents/default-logo.js';
-import { renderInvoicePdf, type InvoiceLogo } from '../documents/invoice-pdf.js';
+import {
+  renderInvoicePdf,
+  type InvoiceLogo,
+  type InvoicePdfPix,
+} from '../documents/invoice-pdf.js';
 import { AppError } from '../utils/app-error.js';
 import { today, utcToIsoDate } from '../utils/date.js';
 import { LOGO_MAX_SIDE_PX, pngDimensions } from '../utils/image.js';
 import { effectiveInvoiceStatus, fromCents, toCents } from '../utils/invoice-status.js';
+import { readClientSnapshot, readContractSnapshot } from './invoice-snapshot.js';
+import { pixQrPng, resolveInvoicePix } from './pix.service.js';
 import { getSettings } from './settings.service.js';
 
 /**
@@ -14,9 +20,14 @@ import { getSettings } from './settings.service.js';
  * pagamento e não grava nada na fatura. O registro de quem emitiu fica na
  * trilha de auditoria, feito pelo controller.
  *
- * O documento sai sempre dos valores atuais da fatura. Não há cópia guardada
- * do PDF: uma fatura editada depois de emitida gera um PDF com os dados novos,
- * e a edição fica no histórico da fatura (quem, quando, de quê para quê).
+ * Não há cópia guardada do PDF: ele é desenhado a cada pedido. Valor, datas e
+ * descrição saem dos valores atuais da fatura (uma edição fica no histórico
+ * dela). O DESTINATÁRIO e o serviço padrão, não: saem da cópia tirada na
+ * emissão (`clientSnapshot`/`contractSnapshot`). Corrigir o endereço de um
+ * cliente hoje não pode reescrever a fatura que ele recebeu no mês passado.
+ *
+ * O bloco Pix sai com o SALDO em aberto do momento — é o valor que ainda falta
+ * pagar —, e não sai em fatura paga, cancelada ou com o Pix desligado.
  */
 
 const DEFAULT_LOGO: InvoiceLogo = {
@@ -78,20 +89,6 @@ export async function buildInvoicePdf(id: string): Promise<InvoicePdfFile> {
   const invoice = await prisma.invoice.findUnique({
     where: { id },
     include: {
-      client: {
-        select: {
-          name: true,
-          cpfCnpj: true,
-          street: true,
-          number: true,
-          complement: true,
-          neighborhood: true,
-          city: true,
-          state: true,
-          zipCode: true,
-        },
-      },
-      contract: { select: { serviceType: true } },
       payments: { select: { amount: true, paymentDate: true } },
     },
   });
@@ -111,6 +108,41 @@ export async function buildInvoicePdf(id: string): Promise<InvoicePdfFile> {
     return latest === null || date > latest ? date : latest;
   }, null);
 
+  // Destinatário e contrato como estavam na emissão — ver o cabeçalho.
+  const recipient = readClientSnapshot(invoice.clientSnapshot);
+  const contract = readContractSnapshot(invoice.contractSnapshot);
+
+  /**
+   * Mesmo cálculo da ficha (`getInvoicePix`): o PDF e a tela nunca mostram
+   * QR Codes diferentes para a mesma fatura. Se a conferência do BR Code
+   * falhar, a geração do PDF falha junto — melhor nenhum documento do que um
+   * com o QR errado circulando.
+   */
+  const resolved = resolveInvoicePix(
+    {
+      number: invoice.number,
+      status: invoice.status,
+      amountCents,
+      paidCents,
+      dueDate,
+    },
+    settings,
+  );
+
+  const pix: InvoicePdfPix | null = resolved.available
+    ? {
+        brCode: resolved.brCode,
+        qrPng: await pixQrPng(resolved.brCode),
+        merchantName: resolved.merchantName,
+        merchantCity: resolved.merchantCity,
+        keyLabel: resolved.keyLabel,
+        amount: resolved.amount,
+        invoiceAmount: resolved.invoiceAmount,
+        partial: resolved.partial,
+        txid: resolved.txid,
+      }
+    : null;
+
   const body = await renderInvoicePdf({
     company: {
       name: settings.companyName,
@@ -121,14 +153,25 @@ export async function buildInvoicePdf(id: string): Promise<InvoicePdfFile> {
       logo: resolveLogo(settings.logo),
       paymentInstructions: settings.invoicePaymentInstructions,
     },
-    client: invoice.client,
+    client: {
+      name: recipient.name,
+      cpfCnpj: recipient.cpfCnpj,
+      street: recipient.street,
+      number: recipient.number,
+      complement: recipient.complement,
+      neighborhood: recipient.neighborhood,
+      city: recipient.city,
+      state: recipient.state,
+      zipCode: recipient.zipCode,
+    },
     invoice: {
       number: invoice.number,
       issueDate: utcToIsoDate(invoice.issueDate),
       dueDate,
       // Fatura sem descrição ainda precisa dizer o que está sendo cobrado: o
-      // serviço do contrato, ou um texto genérico na fatura avulsa.
-      service: invoice.description ?? invoice.contract?.serviceType ?? 'Serviços contábeis',
+      // serviço do contrato (da cópia da emissão), ou um texto genérico na
+      // fatura avulsa.
+      service: invoice.description ?? (contract?.serviceType || null) ?? 'Serviços contábeis',
       amount: invoice.amount.toFixed(2),
       paidAmount: fromCents(paidCents),
       outstanding: fromCents(Math.max(amountCents - paidCents, 0)),
@@ -136,6 +179,7 @@ export async function buildInvoicePdf(id: string): Promise<InvoicePdfFile> {
       status: effectiveInvoiceStatus(invoice.status, dueDate, today()),
       lastPaymentDate,
     },
+    pix,
   });
 
   return {

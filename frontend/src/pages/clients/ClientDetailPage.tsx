@@ -61,6 +61,7 @@ import {
   useDeleteClient,
   useUpdateClientStatus,
 } from '@/hooks/use-clients';
+import { useInvoicePermissions } from '@/hooks/use-settings';
 import { buttonVariants } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { ApiError } from '@/services/api';
@@ -463,6 +464,7 @@ function Field({
  */
 function InvoicesTab({ clientId }: { clientId: string }) {
   const navigate = useNavigate();
+  const { canIssueInvoices } = useInvoicePermissions();
   const [status, setStatus] = useState<EffectiveInvoiceStatus | undefined>(undefined);
   const [page, setPage] = useState(1);
 
@@ -528,7 +530,7 @@ function InvoicesTab({ clientId }: { clientId: string }) {
             }
             icon={ReceiptText}
             compact
-            {...(status
+            {...(status || !canIssueInvoices
               ? {}
               : {
                   action: (

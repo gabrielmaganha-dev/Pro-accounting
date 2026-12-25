@@ -1,9 +1,12 @@
-import { Lock, Settings as SettingsIcon } from 'lucide-react';
+import { Lock } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
 
-import { EmptyState } from '@/components/common/EmptyState';
+import { ErrorState } from '@/components/common/ErrorState';
 import { AppearanceTab } from '@/components/settings/AppearanceTab';
 import { CompanyTab } from '@/components/settings/CompanyTab';
 import { GeneralTab } from '@/components/settings/GeneralTab';
+import { PermissionsTab } from '@/components/settings/PermissionsTab';
+import { PixTab } from '@/components/settings/PixTab';
 import { ProfileTab } from '@/components/settings/ProfileTab';
 import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -14,20 +17,29 @@ import { useSettings } from '@/hooks/use-settings';
 /**
  * Configurações.
  *
- * Quatro abas, com permissões diferentes: **Meu perfil** é de todo mundo; as
- * outras três alteram o sistema inteiro e são de administrador.
+ * Seis abas, com permissões diferentes: **Meu perfil** é de todo mundo; as
+ * outras alteram o sistema inteiro e são de administrador.
  *
- * O funcionário VÊ as abas de empresa, identidade visual e preferências, em
- * modo somente leitura, em vez de não vê-las. Ele já enxerga o resultado delas
- * na tela toda — a marca, as cores — e esconder a origem faria a informação
- * parecer vir do nada. O que ele não tem é o botão de salvar, e a API recusa a
- * escrita de qualquer forma.
+ * O funcionário VÊ as abas de empresa, identidade visual, preferências, Pix e
+ * permissões, em modo somente leitura, em vez de não vê-las. Ele já enxerga o
+ * resultado delas na tela toda — a marca, as cores, o QR Code nas faturas, os
+ * botões que tem ou não tem — e esconder a origem faria a informação parecer
+ * vir do nada. O que ele não tem é o botão de salvar, e a API recusa a escrita
+ * de qualquer forma.
+ *
+ * `?aba=pix` abre direto numa aba: é o caminho do aviso "Pix não configurado"
+ * da ficha da fatura.
  */
+const TABS = ['profile', 'company', 'appearance', 'general', 'pix', 'permissions'] as const;
+
 export function SettingsPage() {
   const { user } = useAuth();
-  const { data, isPending, isError, error } = useSettings();
+  const { data, isPending, isError, error, refetch, isFetching } = useSettings();
+  const [searchParams] = useSearchParams();
 
   const canEdit = user?.role === 'ADMIN';
+  const requestedTab = searchParams.get('aba') ?? '';
+  const initialTab = (TABS as readonly string[]).includes(requestedTab) ? requestedTab : 'profile';
 
   return (
     <div className="space-y-5">
@@ -36,28 +48,33 @@ export function SettingsPage() {
           Configurações
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Dados da empresa, identidade visual, preferências do sistema e o seu perfil.
+          Dados da empresa, identidade visual, preferências, Pix, permissões e o seu perfil.
         </p>
       </div>
 
-      <Tabs defaultValue="profile" className="space-y-5">
+      <Tabs defaultValue={initialTab} className="space-y-5">
         <TabsList>
           <TabsTrigger value="profile">Meu perfil</TabsTrigger>
           <TabsTrigger value="company">Empresa</TabsTrigger>
           <TabsTrigger value="appearance">Identidade visual</TabsTrigger>
           <TabsTrigger value="general">Preferências</TabsTrigger>
+          <TabsTrigger value="pix">Pix</TabsTrigger>
+          <TabsTrigger value="permissions">Permissões</TabsTrigger>
         </TabsList>
 
         <TabsContent value="profile">
           <ProfileTab />
         </TabsContent>
 
-        {isError ? (
+        {/* Só sem dados: uma atualização em segundo plano que falha não pode
+            trocar a aba aberta pelo erro e levar junto o que foi digitado. */}
+        {isError && !data ? (
           <Card>
-            <EmptyState
+            <ErrorState
               title="Não foi possível carregar as configurações"
               description={error instanceof Error ? error.message : undefined}
-              icon={SettingsIcon}
+              onRetry={() => void refetch()}
+              isRetrying={isFetching}
             />
           </Card>
         ) : isPending || !data ? (
@@ -77,6 +94,16 @@ export function SettingsPage() {
             <TabsContent value="general" className="space-y-4">
               {!canEdit && <ReadOnlyNotice />}
               <GeneralTab settings={data.settings} options={data.options} canEdit={canEdit} />
+            </TabsContent>
+
+            <TabsContent value="pix" className="space-y-4">
+              {!canEdit && <ReadOnlyNotice />}
+              <PixTab settings={data.settings} canEdit={canEdit} />
+            </TabsContent>
+
+            <TabsContent value="permissions" className="space-y-4">
+              {!canEdit && <ReadOnlyNotice />}
+              <PermissionsTab settings={data.settings} canEdit={canEdit} />
             </TabsContent>
           </>
         )}

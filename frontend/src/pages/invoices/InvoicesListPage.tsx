@@ -1,13 +1,25 @@
-import { Eye, FilePlus2, Pencil, Plus, Search, SlidersHorizontal, X } from 'lucide-react';
+import {
+  Eye,
+  FilePlus2,
+  Layers,
+  ListChecks,
+  Pencil,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { AmountRangeField } from '@/components/common/AmountRangeField';
+import { CompetenceInput } from '@/components/common/CompetenceInput';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { Pagination } from '@/components/common/Pagination';
 import { SortableHead } from '@/components/common/SortableHead';
 import { SortSelect, type SortOption } from '@/components/common/SortSelect';
+import { SummaryTile } from '@/components/common/SummaryTile';
 import { TableSkeleton } from '@/components/common/TableSkeleton';
 import { InvoicePdfMenu } from '@/components/invoices/InvoicePdfMenu';
 import { InvoiceStatusBadge } from '@/components/invoices/InvoiceStatusBadge';
@@ -30,9 +42,15 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { useInvoices } from '@/hooks/use-invoices';
+import { useInvoiceSummary, useInvoices } from '@/hooks/use-invoices';
+import { useInvoicePermissions } from '@/hooks/use-settings';
 import { INVOICE_STATUS_LABELS } from '@/types/dashboard';
-import { INVOICE_STATUS_OPTIONS, type InvoiceListFilters } from '@/types/invoice';
+import {
+  INVOICE_STATUS_OPTIONS,
+  type InvoiceListFilters,
+  type InvoiceSummaryFilters,
+} from '@/types/invoice';
+import { formatCompetence, isValidCompetence } from '@/utils/competence';
 import { formatCurrency, formatDate } from '@/utils/format';
 
 /** Valor usado pelo Select para representar "sem filtro". */
@@ -53,6 +71,7 @@ const SORT_OPTIONS: SortOption<InvoiceSort>[] = [
 
 export function InvoicesListPage() {
   const navigate = useNavigate();
+  const { isAdmin, canIssueInvoices } = useInvoicePermissions();
 
   /**
    * Os filtros vivem na URL, não em estado local.
@@ -75,6 +94,10 @@ export function InvoicesListPage() {
   const maxAmount = searchParams.get('maxAmount') ?? '';
   const clientId = searchParams.get('clientId') ?? '';
   const contractId = searchParams.get('contractId') ?? '';
+  // Competência malformada na URL (link editado à mão) é ignorada, em vez de
+  // virar um 422 da API e uma lista vazia sem explicação.
+  const rawCompetence = searchParams.get('competence') ?? '';
+  const competence = isValidCompetence(rawCompetence) ? rawCompetence : '';
   const sort = (searchParams.get('sort') ?? 'dueDate') as NonNullable<InvoiceListFilters['sort']>;
   const order = (searchParams.get('order') ?? 'desc') as 'asc' | 'desc';
 
@@ -111,12 +134,14 @@ export function InvoicesListPage() {
     setSearchParams(next, { replace: true });
   }
 
-  const filters: InvoiceListFilters = useMemo(
+  /**
+   * Recorte do filtro, sem página nem ordem — vale para a lista E para os
+   * totais. Montado num lugar só para os dois nunca divergirem: um total que
+   * ignora um filtro aplicado na lista mostraria um número que não corresponde
+   * ao que está na tela.
+   */
+  const scope: InvoiceSummaryFilters = useMemo(
     () => ({
-      page,
-      pageSize: PAGE_SIZE,
-      sort,
-      order,
       ...(search ? { search } : {}),
       ...(status ? { status: status as InvoiceListFilters['status'] } : {}),
       ...(clientId ? { clientId } : {}),
@@ -127,17 +152,24 @@ export function InvoicesListPage() {
       ...(issueTo ? { issueTo } : {}),
       ...(minAmount ? { minAmount } : {}),
       ...(maxAmount ? { maxAmount } : {}),
+      ...(competence ? { competence } : {}),
     }),
     [
-      page, search, status, clientId, contractId,
-      dueFrom, dueTo, issueFrom, issueTo, minAmount, maxAmount, sort, order,
+      search, status, clientId, contractId,
+      dueFrom, dueTo, issueFrom, issueTo, minAmount, maxAmount, competence,
     ],
   );
 
+  const filters: InvoiceListFilters = useMemo(
+    () => ({ page, pageSize: PAGE_SIZE, sort, order, ...scope }),
+    [page, sort, order, scope],
+  );
+
   const { data, isPending, isFetching, isError, error, refetch } = useInvoices(filters);
+  const summary = useInvoiceSummary(scope);
 
   const hasActiveFilters = Boolean(
-    search || status || clientId || contractId ||
+    search || status || clientId || contractId || competence ||
     dueFrom || dueTo || issueFrom || issueTo || minAmount || maxAmount,
   );
 
@@ -178,12 +210,34 @@ export function InvoicesListPage() {
           </p>
         </div>
 
-        <Button asChild>
-          <Link to="/faturas/nova">
-            <Plus />
-            Nova fatura
-          </Link>
-        </Button>
+        {/* Lote é só do administrador (a API recusa o funcionário); "Nova
+            fatura" depende da permissão que ele define em Configurações. */}
+        <div className="flex flex-wrap gap-2">
+          {isAdmin && (
+            <>
+              <Button asChild variant="ghost">
+                <Link to="/faturas/lotes">
+                  <ListChecks />
+                  Lotes emitidos
+                </Link>
+              </Button>
+              <Button asChild variant="outline">
+                <Link to="/faturas/lote/novo">
+                  <Layers />
+                  Gerar faturas em lote
+                </Link>
+              </Button>
+            </>
+          )}
+          {canIssueInvoices && (
+            <Button asChild>
+              <Link to="/faturas/nova">
+                <Plus />
+                Nova fatura
+              </Link>
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* ---------------- Filtros ---------------- */}
@@ -224,6 +278,25 @@ export function InvoicesListPage() {
                   ))}
                 </SelectContent>
               </Select>
+
+              {/* Rótulo visível: só o campo, sem nome, aparecia como
+                  "--------- de ----" e ninguém sabia que era competência.
+                  No celular o rótulo vai em cima, para os seletores caberem. */}
+              <div className="flex w-full flex-col gap-1 sm:w-auto sm:flex-row sm:items-center sm:gap-2">
+                <span
+                  id="faturas-filtro-competencia"
+                  className="text-xs font-medium text-muted-foreground sm:text-sm"
+                >
+                  Competência
+                </span>
+                <CompetenceInput
+                  labelledBy="faturas-filtro-competencia"
+                  value={competence}
+                  onChange={(value) => updateParams({ competence: value, page: '1' })}
+                  clearable
+                  className="w-full sm:w-[15.5rem]"
+                />
+              </div>
 
               {/* "Vencimento" — a ordenação padrão — só tem cabeçalho a partir
                   de 1280px, e "Emissão" a partir de 1536px. Abaixo disso é
@@ -298,6 +371,9 @@ export function InvoicesListPage() {
         </CardContent>
       </Card>
 
+      {/* ---------------- Totais do filtro ---------------- */}
+      <InvoiceTotals summary={summary} />
+
       {/* ---------------- Tabela ---------------- */}
       <Card className="overflow-hidden">
         {/* `&& !data`: um refetch em segundo plano que falha (rede oscilou,
@@ -331,14 +407,14 @@ export function InvoicesListPage() {
                 >
                   Limpar filtros
                 </Button>
-              ) : (
+              ) : canIssueInvoices ? (
                 <Button asChild size="sm">
                   <Link to="/faturas/nova">
                     <Plus />
                     Emitir fatura
                   </Link>
                 </Button>
-              )
+              ) : undefined
             }
           />
         ) : (
@@ -420,7 +496,13 @@ export function InvoicesListPage() {
                       </Link>
                       <p className="hidden whitespace-nowrap text-xs text-muted-foreground md:block">
                         {invoice.contract ? invoice.contract.number : 'Avulsa'}
+                        {invoice.competence && ` · ${formatCompetence(invoice.competence)}`}
                       </p>
+                      {invoice.competence && (
+                        <p className="text-xs text-muted-foreground md:hidden">
+                          Competência {formatCompetence(invoice.competence)}
+                        </p>
+                      )}
                       {/* Abaixo de 768px o cliente não tem coluna própria:
                           aparece aqui em vez de sumir. */}
                       <p className="text-sm text-foreground md:hidden">{invoice.client.name}</p>
@@ -503,11 +585,13 @@ export function InvoicesListPage() {
                           </Link>
                         </Button>
                         <InvoicePdfMenu invoice={invoice} compact />
-                        <Button variant="ghost" size="icon" asChild aria-label="Editar fatura">
-                          <Link to={`/faturas/${invoice.id}/editar`}>
-                            <Pencil />
-                          </Link>
-                        </Button>
+                        {canIssueInvoices && (
+                          <Button variant="ghost" size="icon" asChild aria-label="Editar fatura">
+                            <Link to={`/faturas/${invoice.id}/editar`}>
+                              <Pencil />
+                            </Link>
+                          </Button>
+                        )}
                       </div>
                     </TableCell>
                   </TableRow>
@@ -542,6 +626,67 @@ export function InvoicesListPage() {
 }
 
 // ---------------------------------------------------------------------------
+
+/**
+ * A receber, vencido e recebido de TODO o filtro (não só da página), com as
+ * contagens. Uma falha aqui não derruba a lista: os totais somem com um aviso
+ * e um "tentar de novo", e a tabela continua utilizável.
+ */
+function InvoiceTotals({ summary }: { summary: ReturnType<typeof useInvoiceSummary> }) {
+  const { data, isPending, isError, refetch, isFetching } = summary;
+
+  if (isError && !data) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+        <p>Não foi possível calcular os totais deste filtro.</p>
+        <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
+          Tentar novamente
+        </Button>
+      </div>
+    );
+  }
+
+  const counts = data?.counts;
+  const open = counts ? counts.pending + counts.overdue : 0;
+  const active = counts ? counts.total - counts.cancelled : 0;
+
+  return (
+    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <SummaryTile
+        label="A receber"
+        value={formatCurrency(data?.amounts.toReceive)}
+        hint={counts ? `${open} ${open === 1 ? 'fatura em aberto' : 'faturas em aberto'}` : undefined}
+        tone="text-amber-800"
+        isLoading={isPending}
+      />
+      <SummaryTile
+        label="Vencido"
+        value={formatCurrency(data?.amounts.overdue)}
+        hint={counts ? `${counts.overdue} ${counts.overdue === 1 ? 'vencida' : 'vencidas'}` : undefined}
+        tone="text-red-700"
+        isLoading={isPending}
+      />
+      <SummaryTile
+        label="Recebido"
+        value={formatCurrency(data?.amounts.received)}
+        hint={counts ? `${counts.paid} ${counts.paid === 1 ? 'paga' : 'pagas'}` : undefined}
+        tone="text-emerald-700"
+        isLoading={isPending}
+      />
+      <SummaryTile
+        label="Faturado"
+        value={formatCurrency(data?.amounts.invoiced)}
+        hint={
+          counts
+            ? `${active} ${active === 1 ? 'fatura' : 'faturas'}` +
+              (counts.cancelled ? ` · canceladas fora da soma: ${counts.cancelled}` : '')
+            : undefined
+        }
+        isLoading={isPending}
+      />
+    </div>
+  );
+}
 
 function DateRangeField({
   label,

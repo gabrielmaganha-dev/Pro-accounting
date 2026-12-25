@@ -190,6 +190,41 @@ describe('emissão de fatura', () => {
       expect(response.statusCode, JSON.stringify(change)).toBe(422);
     }
   });
+
+  it('valor que vira zero ao arredondar ("0.004") é recusado com 422, não 500', async () => {
+    const created = await request(
+      app,
+      'POST',
+      '/api/invoices',
+      admin.token,
+      validInvoice({ amount: '0.004' }),
+    );
+
+    expect(created.statusCode, created.body).toBe(422);
+    expect(body(created).error.issues).toContainEqual({
+      field: 'amount',
+      message: 'O valor precisa ser maior que zero.',
+    });
+    expect(await prisma.invoice.count()).toBe(0);
+
+    // Na edição, a mesma regra.
+    const invoice = await apiCreateInvoice(app, admin.token, clientId);
+    const edited = await request(app, 'PUT', `/api/invoices/${invoice.id}`, admin.token, {
+      amount: '0.004',
+    });
+    expect(edited.statusCode, edited.body).toBe(422);
+
+    // Meio centavo arredonda para cima: vira R$ 0,01 e passa.
+    const halfCent = await request(
+      app,
+      'POST',
+      '/api/invoices',
+      admin.token,
+      validInvoice({ number: 'FAT-MEIO-CENTAVO', amount: '0.005' }),
+    );
+    expect(halfCent.statusCode, halfCent.body).toBe(201);
+    expect(body(halfCent).data.amount).toBe('0.01');
+  });
 });
 
 describe('situação efetiva', () => {

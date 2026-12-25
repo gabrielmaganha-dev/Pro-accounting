@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { isValidCompetence } from '../utils/competence.js';
 import { isValidIsoDate, today } from '../utils/date.js';
 
 /**
@@ -28,6 +29,10 @@ const isoDateSchema = z
  * futura mandaria número. O arredondamento para dois decimais acontece aqui, e
  * não no banco: deixar o PostgreSQL truncar silenciosamente esconderia do
  * usuário que "1500,005" virou "1500,00".
+ *
+ * Os limites são conferidos DEPOIS de arredondar — sobre o valor que vai ser
+ * gravado. Conferidos antes, "0.004" passava no "maior que zero", virava 0 e
+ * esbarrava no CHECK do banco: um 500 em vez de uma mensagem no campo.
  */
 const moneySchema = (label: string) =>
   z
@@ -37,13 +42,14 @@ const moneySchema = (label: string) =>
     })
     .transform((value) => (typeof value === 'string' ? Number(value.trim()) : value))
     .refine((value) => Number.isFinite(value), { message: `${label} inválido.` })
-    .refine((value) => value > 0, { message: `O ${label} precisa ser maior que zero.` })
+    .transform((value) => Math.round(value * 100) / 100)
+    // Mínimo de um centavo: o menor valor que existe depois do arredondamento.
+    .refine((value) => value >= 0.01, { message: `O ${label} precisa ser maior que zero.` })
     // Teto do Decimal(12,2) do banco. Sem esta checagem o Prisma recusaria com
     // um erro de overflow numérico, que não diz nada a quem preencheu o campo.
     .refine((value) => value <= 9_999_999_999.99, {
       message: `${label} acima do limite permitido.`,
-    })
-    .transform((value) => Math.round(value * 100) / 100);
+    });
 
 /**
  * Texto opcional que distingue "não mexer" de "apagar".
@@ -63,6 +69,23 @@ const optionalText = (max: number) =>
       if (value === undefined) return undefined;
       return value === null || value.length === 0 ? null : value;
     });
+
+/**
+ * Competência `YYYY-MM` opcional, com a mesma convenção de `optionalText`:
+ * ausente não mexe, `""`/`null` apaga, texto é conferido (mês 13 é recusado).
+ */
+const optionalCompetence = z
+  .string({ invalid_type_error: 'Competência inválida.' })
+  .trim()
+  .nullable()
+  .optional()
+  .transform((value) => {
+    if (value === undefined) return undefined;
+    return value === null || value.length === 0 ? null : value;
+  })
+  .refine((value) => value === undefined || value === null || isValidCompetence(value), {
+    message: 'Competência inválida. Use o formato mês/ano (ex.: 12/2026).',
+  });
 
 export const EFFECTIVE_INVOICE_STATUSES = ['PENDING', 'PAID', 'OVERDUE', 'CANCELLED'] as const;
 
@@ -103,6 +126,13 @@ export const createInvoiceSchema = z
 
     issueDate: isoDateSchema,
     dueDate: isoDateSchema,
+
+    /**
+     * Mês de referência da cobrança (`YYYY-MM`). Com contrato, é o que impede
+     * emitir duas faturas do mesmo contrato no mesmo mês — o índice único do
+     * banco recusa a segunda e o serviço diz qual fatura já ocupa a vaga.
+     */
+    competence: optionalCompetence,
   })
   .refine((data) => data.dueDate >= data.issueDate, {
     message: 'O vencimento não pode ser anterior à data de emissão.',
@@ -209,6 +239,16 @@ export const listInvoicesQuerySchema = z
 
     clientId: z.string().trim().min(1).optional(),
     contractId: z.string().trim().min(1).optional(),
+
+    /** Mês de referência `YYYY-MM` — "as mensalidades de dezembro". */
+    competence: z
+      .string()
+      .trim()
+      .refine(isValidCompetence, { message: 'Competência inválida. Use o formato mês/ano.' })
+      .optional(),
+
+    /** Faturas geradas por um lote específico. */
+    batchId: z.string().trim().min(1).optional(),
 
     /** Inclui OVERDUE, que é derivado — o serviço traduz para a condição. */
     status: z.enum(EFFECTIVE_INVOICE_STATUSES).optional(),

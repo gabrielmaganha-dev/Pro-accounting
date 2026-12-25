@@ -11,7 +11,10 @@ import { prisma } from '../../src/config/prisma.js';
  */
 beforeEach(async () => {
   await prisma.$executeRawUnsafe(
-    'TRUNCATE TABLE payments, invoice_history, invoices, contracts, client_history, clients, users CASCADE',
+    // `settings` entra para que um teste que desliga o Pix ou restringe as
+    // permissões do funcionário não vaze para o arquivo seguinte. A linha é
+    // recriada com os padrões na primeira leitura (`getSettings` faz upsert).
+    'TRUNCATE TABLE invoice_batch_items, invoice_batches, payments, invoice_history, invoices, contracts, client_history, clients, users, settings CASCADE',
   );
 });
 

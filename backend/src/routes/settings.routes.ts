@@ -5,6 +5,8 @@ import {
   updateAppearanceController,
   updateCompanyController,
   updateGeneralController,
+  updatePermissionsController,
+  updatePixController,
 } from '../controllers/settings.controller.js';
 
 /**
@@ -12,7 +14,9 @@ import {
  *
  *   LER ....... qualquer usuário autenticado — a interface precisa da marca,
  *               das cores e do formato de data para se desenhar.
- *   ALTERAR ... somente ADMIN, nas três rotas de escrita.
+ *   ALTERAR ... somente ADMIN, em todas as rotas de escrita — inclusive Pix
+ *               (a chave que recebe o dinheiro) e as permissões do próprio
+ *               funcionário, que não pode ampliar o que ele mesmo pode fazer.
  *
  * Diferente do módulo de relatórios, aqui o `authorize('ADMIN')` pode ficar no
  * `preHandler`: cada rota de escrita tem um escopo fixo e conhecido, então a
@@ -37,5 +41,17 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     '/settings/general',
     { preHandler: [app.authenticate, app.authorize('ADMIN')] },
     updateGeneralController,
+  );
+
+  app.put(
+    '/settings/pix',
+    { preHandler: [app.authenticate, app.authorize('ADMIN')] },
+    updatePixController,
+  );
+
+  app.put(
+    '/settings/permissions',
+    { preHandler: [app.authenticate, app.authorize('ADMIN')] },
+    updatePermissionsController,
   );
 }

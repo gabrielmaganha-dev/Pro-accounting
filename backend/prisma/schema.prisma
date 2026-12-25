@@ -111,6 +111,35 @@ enum AuditEntity {
   PAYMENT
   SETTINGS
   REPORT
+  INVOICE_BATCH
+}
+
+/// Situação de cada cobrança dentro de um lote de faturas.
+///
+/// Não existe "processando": o item é reservado com `FOR UPDATE SKIP LOCKED`
+/// dentro da mesma transação que cria a fatura. Se a função cair no meio, o
+/// PostgreSQL desfaz a transação e o item continua PENDING — não há estado
+/// intermediário para ficar preso nem rotina de "destravar" a escrever.
+enum InvoiceBatchItemStatus {
+  /// Ainda não processado (ou devolvido à fila por "repetir as que falharam").
+  PENDING
+  /// Fatura gerada. `invoiceId` aponta para ela.
+  CREATED
+  /// Não gerada porque o contrato já tem fatura ativa na competência.
+  /// `invoiceId` aponta para a fatura que já existia.
+  SKIPPED
+  /// Não gerada por um motivo que exige ação (contrato encerrado, cliente
+  /// inativo, erro inesperado). `message` diz qual.
+  FAILED
+}
+
+/// Tipo da chave Pix de recebimento. EVP é a chave aleatória.
+enum PixKeyType {
+  CPF
+  CNPJ
+  EMAIL
+  PHONE
+  EVP
 }
 
 /// Tipo de evento registrado no histórico do cliente.
@@ -208,6 +237,7 @@ model User {
   notifications      Notification[]
   settingsUpdates    Settings[]       @relation("SettingsUpdatedBy")
   auditLogs          AuditLog[]       @relation("AuditLogAuthor")
+  invoiceBatches     InvoiceBatch[]   @relation("InvoiceBatchAuthor")
 
   @@index([role])
   @@index([status])
@@ -328,6 +358,31 @@ model Settings {
   /// jeito (PIX, boleto, depósito) e a fatura só repete o que está aqui.
   invoicePaymentInstructions String? @map("invoice_payment_instructions") @db.VarChar(80)
 
+  // --- Pix (estático) ------------------------------------------------------
+  // Dados do RECEBEDOR que entram no BR Code de cada fatura. Nenhum deles é
+  // segredo: a chave e o nome do beneficiário aparecem em todo QR Code, para
+  // qualquer pagador. Credencial de banco (Pix dinâmico) não mora aqui — se um
+  // dia existir, vai para variável de ambiente do servidor.
+  //
+  // A constraint `settings_pix_complete` garante que o Pix só fique ligado com
+  // todos os campos preenchidos.
+  pixEnabled      Boolean     @default(false) @map("pix_enabled")
+  pixKeyType      PixKeyType? @map("pix_key_type")
+  /// Normalizada: CPF/CNPJ só dígitos, telefone `+55DDDNÚMERO`, e-mail e EVP
+  /// em minúsculas. 77 caracteres é o limite do BR Code para a chave.
+  pixKey          String?     @map("pix_key") @db.VarChar(77)
+  /// Nome do beneficiário no BR Code (máx. 25, sem acentos ao gerar).
+  pixMerchantName String?     @map("pix_merchant_name") @db.VarChar(25)
+  /// Cidade do beneficiário no BR Code (máx. 15, sem acentos ao gerar).
+  pixMerchantCity String?     @map("pix_merchant_city") @db.VarChar(15)
+
+  // --- Permissões ------------------------------------------------------------
+  // O administrador sempre pode tudo. Estas chaves decidem o que o FUNCIONÁRIO
+  // pode no módulo de faturas. O padrão `true` preserva o comportamento que o
+  // sistema já tinha antes delas existirem.
+  employeesCanIssueInvoices    Boolean @default(true) @map("employees_can_issue_invoices")
+  employeesCanRegisterPayments Boolean @default(true) @map("employees_can_register_payments")
+
   // --- Identidade visual -----------------------------------------------------
   /// Logotipo como data URL (`data:image/png;base64,...`).
   ///
@@ -415,6 +470,7 @@ model Client {
   invoices      Invoice[]
   history       ClientHistory[]
   notifications Notification[]
+  batchItems    InvoiceBatchItem[]
 
   @@index([status])
   @@index([name])
@@ -493,9 +549,10 @@ model Contract {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  client        Client         @relation(fields: [clientId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  client        Client             @relation(fields: [clientId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   invoices      Invoice[]
   notifications Notification[]
+  batchItems    InvoiceBatchItem[]
 
   @@index([clientId])
   @@index([status])
@@ -538,17 +595,48 @@ model Invoice {
 
   status InvoiceStatus @default(PENDING)
 
+  /// Mês de referência da cobrança, `YYYY-MM`. Opcional: faturas antigas e
+  /// avulsas podem não ter. Formato garantido por CHECK no banco.
+  competence String? @db.VarChar(7)
+
+  /// `<contractId>:<competence>` enquanto a fatura estiver ATIVA (não
+  /// cancelada) e tiver contrato e competência; NULL nos demais casos.
+  ///
+  /// É o índice ÚNICO desta coluna que impede duas faturas do mesmo contrato
+  /// na mesma competência — inclusive com duplo clique, duas abas, ou lote
+  /// repetido depois de uma falha. O PostgreSQL aceita vários NULL num índice
+  /// único, então cancelar a fatura (que zera a chave) libera a competência
+  /// para uma nova emissão. Ver `utils/competence.ts`.
+  contractCompetenceKey String? @unique @map("contract_competence_key") @db.VarChar(80)
+
+  /// Lote que gerou a fatura. Nulo nas emitidas uma a uma.
+  batchId String? @map("batch_id")
+
+  /// CÓPIA dos dados do cliente no instante da emissão (nome, documento,
+  /// endereço). É o que vai no PDF e na ficha da fatura: um documento de
+  /// cobrança não pode mudar de destinatário porque o cadastro foi editado
+  /// depois. Formato em `services/invoice-snapshot.ts`.
+  clientSnapshot Json @map("client_snapshot")
+
+  /// CÓPIA do contrato (número e serviço) no instante da emissão. Nula na
+  /// fatura avulsa.
+  contractSnapshot Json? @map("contract_snapshot")
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
   client        Client           @relation(fields: [clientId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   contract      Contract?        @relation(fields: [contractId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  batch         InvoiceBatch?    @relation(fields: [batchId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   payments      Payment[]
   history       InvoiceHistory[]
   notifications Notification[]
+  batchItems    InvoiceBatchItem[]
 
   @@index([clientId])
   @@index([contractId])
+  @@index([batchId])
+  @@index([competence])
   @@index([status])
   @@index([dueDate])
   /// Serve ao painel e à listagem: "pendentes vencendo/vencidas por data".
@@ -559,6 +647,119 @@ model Invoice {
   /// ordenava a tabela inteira para devolver oito linhas.
   @@index([createdAt])
   @@map("invoices")
+}
+
+// -----------------------------------------------------------------------------
+// Lotes de faturas
+// -----------------------------------------------------------------------------
+
+/// Emissão em lote: um pedido de "gerar a fatura destes contratos nesta
+/// competência", processado aos poucos.
+///
+/// ── Por que o lote é gravado ANTES de gerar as faturas ──────────────────────
+///
+/// Na Vercel cada requisição tem no máximo 30 s. Um lote de centenas de
+/// contratos não cabe numa requisição só, e uma função que cai no meio não
+/// pode deixar o escritório sem saber o que foi emitido. Por isso a emissão
+/// tem duas etapas: (1) gravar o lote com um item por cobrança, numa transação
+/// rápida; (2) processar os itens em pedaços, cada chamada dentro de um
+/// orçamento de tempo. O progresso é o próprio banco: fechar a aba, perder a
+/// rede ou a função expirar só interrompe — a próxima chamada continua de onde
+/// parou.
+model InvoiceBatch {
+  id String @id @default(cuid())
+
+  /// Número visível ao usuário, ex.: "LOTE-2026-0001".
+  number String @unique @db.VarChar(30)
+
+  /// Chave gerada pela interface a cada confirmação. Reenviar o MESMO pedido
+  /// (duplo clique, rede que reenvia, aba reaberta) devolve o lote já criado
+  /// em vez de criar outro.
+  idempotencyKey String @unique @map("idempotency_key") @db.VarChar(64)
+
+  /// `YYYY-MM`, conferido por CHECK.
+  competence String @db.VarChar(7)
+
+  /// Modelo de descrição informado, com os marcadores ainda por substituir.
+  /// Guardado só como referência — cada item tem a descrição final dele.
+  description String? @db.VarChar(255)
+
+  /// Data de emissão de TODAS as faturas do lote: o dia em que foi confirmado.
+  issueDate DateTime @map("issue_date") @db.Date
+
+  /// Valor total e quantidade no momento da confirmação, para a listagem.
+  totalItems  Int     @map("total_items")
+  totalAmount Decimal @map("total_amount") @db.Decimal(14, 2)
+
+  createdById   String? @map("created_by_id")
+  /// Cópia do nome, pelo mesmo motivo da auditoria: o lote sobrevive à conta.
+  createdByName String  @map("created_by_name") @db.VarChar(120)
+
+  /// Preenchido quando não resta item PENDING.
+  completedAt DateTime? @map("completed_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  createdBy User?              @relation("InvoiceBatchAuthor", fields: [createdById], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  items     InvoiceBatchItem[]
+  invoices  Invoice[]
+
+  @@index([createdAt(sort: Desc)])
+  @@index([competence])
+  @@index([createdById])
+  @@map("invoice_batches")
+}
+
+/// Uma cobrança dentro do lote — vira (no máximo) uma fatura.
+model InvoiceBatchItem {
+  id String @id @default(cuid())
+
+  batchId String @map("batch_id")
+
+  /// Ordem de exibição e de processamento.
+  position Int
+
+  /// SetNull + nomes copiados: excluir o cliente/contrato depois não apaga o
+  /// registro do que o lote fez. Item sem contrato no processamento = FAILED.
+  clientId       String? @map("client_id")
+  contractId     String? @map("contract_id")
+  clientName     String  @map("client_name") @db.VarChar(180)
+  contractNumber String  @map("contract_number") @db.VarChar(30)
+
+  /// Valores FINAIS revisados na prévia — é exatamente isto que vira fatura.
+  description String   @db.VarChar(255)
+  amount      Decimal  @db.Decimal(12, 2)
+  dueDate     DateTime @map("due_date") @db.Date
+
+  status InvoiceBatchItemStatus @default(PENDING)
+
+  /// Fatura gerada (CREATED) ou a que já existia e impediu a emissão (SKIPPED).
+  invoiceId String? @map("invoice_id")
+
+  /// Motivo de SKIPPED/FAILED, em português, pronto para a tela.
+  message String? @db.VarChar(500)
+
+  /// Quantas vezes o item foi processado (inclui as tentativas que falharam).
+  attempts    Int       @default(0)
+  processedAt DateTime? @map("processed_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  batch    InvoiceBatch @relation(fields: [batchId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  client   Client?      @relation(fields: [clientId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  contract Contract?    @relation(fields: [contractId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  invoice  Invoice?     @relation(fields: [invoiceId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  /// O mesmo contrato não entra duas vezes no mesmo lote.
+  @@unique([batchId, contractId])
+  /// Serve à fila: "próximo PENDING deste lote, na ordem".
+  @@index([batchId, status, position])
+  @@index([clientId])
+  @@index([contractId])
+  @@index([invoiceId])
+  @@map("invoice_batch_items")
 }
 
 // -----------------------------------------------------------------------------

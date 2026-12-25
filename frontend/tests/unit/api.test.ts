@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { apiRequest, ApiError, UNAUTHORIZED_EVENT } from '@/services/api';
+import { fetchFile } from '@/services/download';
 import { tokenStorage } from '@/utils/storage';
 
 import { fail, mockApi, ok } from '../utils/server';
@@ -98,5 +99,31 @@ describe('cliente HTTP (apiRequest)', () => {
     mockApi({ 'DELETE /clients/c1': { status: 204 } });
 
     await expect(apiRequest('/clients/c1', { method: 'DELETE' })).resolves.toBeUndefined();
+  });
+});
+
+describe('download de arquivo (fetchFile)', () => {
+  it('rede fora do ar vira ApiError em português, não "Failed to fetch"', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+
+    const error = await fetchFile('/invoices/inv-1/pdf', 'Fatura.pdf').catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      status: 0,
+      code: 'NETWORK_ERROR',
+      message: 'Não foi possível conectar ao servidor. Verifique sua conexão e tente de novo.',
+    });
+  });
+
+  it('cancelamento continua sendo cancelamento', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockRejectedValue(new DOMException('The operation was aborted.', 'AbortError')),
+    );
+
+    await expect(fetchFile('/invoices/inv-1/pdf', 'Fatura.pdf')).rejects.toMatchObject({
+      name: 'AbortError',
+    });
   });
 });

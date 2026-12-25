@@ -1,6 +1,7 @@
 import { ArrowLeft, ReceiptText } from 'lucide-react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
+import { AccessDenied } from '@/components/common/AccessDenied';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { InvoiceForm } from '@/components/invoices/InvoiceForm';
@@ -10,6 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useClient } from '@/hooks/use-clients';
 import { useContract } from '@/hooks/use-contracts';
 import { useCreateInvoice, useInvoice, useUpdateInvoice } from '@/hooks/use-invoices';
+import { useInvoicePermissions } from '@/hooks/use-settings';
 import { ApiError } from '@/services/api';
 import type { InvoicePayload } from '@/types/invoice';
 
@@ -49,6 +51,11 @@ export function InvoiceFormPage() {
 
   const isSubmitting = createMutation.isPending || updateMutation.isPending;
 
+  // O administrador pode ter restringido emissão e edição aos administradores.
+  // Quem chega por link direto vê o motivo em vez de um formulário que a API
+  // recusaria só no fim, depois de tudo preenchido.
+  const permissions = useInvoicePermissions();
+
   function handleSubmit(payload: InvoicePayload): void {
     if (isEditing && id) {
       updateMutation.mutate(payload, {
@@ -64,6 +71,35 @@ export function InvoiceFormPage() {
 
   function handleCancel(): void {
     navigate(isEditing && id ? `/faturas/${id}` : '/faturas');
+  }
+
+  // Funcionário com as configurações fora do ar: sem elas não dá para saber se
+  // ele pode emitir, e o esqueleto ficaria na tela para sempre.
+  if (permissions.isError) {
+    return (
+      <Card>
+        <ErrorState
+          title="Não foi possível verificar suas permissões"
+          description="As configurações do sistema não carregaram, e são elas que dizem se você pode emitir e editar faturas."
+          onRetry={permissions.refetch}
+          isRetrying={permissions.isFetching}
+        />
+      </Card>
+    );
+  }
+
+  if (!permissions.isReady) {
+    return <FormSkeleton />;
+  }
+
+  if (!permissions.canIssueInvoices) {
+    return (
+      <AccessDenied
+        description="O administrador restringiu a emissão e a edição de faturas a administradores. Você continua podendo consultar as faturas, o PDF e o Pix."
+        backTo={isEditing && id ? `/faturas/${id}` : '/faturas'}
+        backLabel={isEditing ? 'Voltar para a fatura' : 'Voltar para as faturas'}
+      />
+    );
   }
 
   // Só o 404 significa que o registro não existe. Rede fora, 500 e limite de

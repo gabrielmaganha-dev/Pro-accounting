@@ -2,8 +2,20 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { prisma } from '../../src/config/prisma.js';
+import {
+  CLIENT_SNAPSHOT_SELECT,
+  buildClientSnapshot,
+  toJson,
+} from '../../src/services/invoice-snapshot.js';
 import { verifyPassword } from '../../src/utils/password.js';
-import { body, createTestApp, createUser, DEFAULT_PASSWORD, request } from '../helpers.js';
+import {
+  body,
+  createTestApp,
+  createUser,
+  DEFAULT_PASSWORD,
+  request,
+  type TestUser,
+} from '../helpers.js';
 
 /**
  * Login e sessão.
@@ -247,6 +259,7 @@ describe('usuários', () => {
     const user = await createUser(app, { role: 'ADMIN' });
     const client = await prisma.client.create({
       data: { name: 'Cliente', cpfCnpj: '52998224725' },
+      select: { id: true, ...CLIENT_SNAPSHOT_SELECT },
     });
     const invoice = await prisma.invoice.create({
       data: {
@@ -255,6 +268,7 @@ describe('usuários', () => {
         amount: 100,
         issueDate: new Date('2026-01-01'),
         dueDate: new Date('2026-01-10'),
+        clientSnapshot: toJson(buildClientSnapshot(client)),
       },
     });
     await prisma.payment.create({
@@ -309,3 +323,40 @@ describe('infraestrutura', () => {
     expect(denied.headers['access-control-allow-origin']).toBeUndefined();
   });
 });
+
+describe('token × troca de senha na virada do segundo', () => {
+  // O PostgreSQL ARREDONDA `timestamp(3)`: um cadastro às 10:00:00.9996 fica
+  // gravado como 10:00:01.000. O token assinado no mesmo instante leva
+  // iat = 10:00:00 e não pode ser tratado como anterior à senha.
+  it('aceita o token do mesmo segundo quando o carimbo foi arredondado para cima', async () => {
+    const user = await createUser(app);
+    const second = Math.floor(Date.now() / 1000);
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { passwordChangedAt: new Date(second * 1000) },
+    });
+    const token = app.jwt.sign({ ...tokenPayload(user), iat: second - 1 });
+
+    const response = await request(app, 'GET', '/api/auth/me', token);
+
+    expect(response.statusCode).toBe(200);
+  });
+
+  it('continua recusando token emitido antes da troca de senha', async () => {
+    const user = await createUser(app);
+    const second = Math.floor(Date.now() / 1000);
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { passwordChangedAt: new Date(second * 1000 + 1) },
+    });
+    const token = app.jwt.sign({ ...tokenPayload(user), iat: second - 1 });
+
+    const response = await request(app, 'GET', '/api/auth/me', token);
+
+    expect(response.statusCode).toBe(401);
+  });
+});
+
+function tokenPayload(user: TestUser) {
+  return { sub: user.id, name: user.name, email: user.email, role: user.role };
+}

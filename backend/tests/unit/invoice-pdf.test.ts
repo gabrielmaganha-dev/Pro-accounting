@@ -12,8 +12,13 @@ import {
 import { describe, expect, it } from 'vitest';
 
 import { DEFAULT_LOGO_PNG_BASE64 } from '../../src/documents/default-logo.js';
-import { renderInvoicePdf, type InvoicePdfInput } from '../../src/documents/invoice-pdf.js';
+import {
+  renderInvoicePdf,
+  type InvoicePdfInput,
+  type InvoicePdfPix,
+} from '../../src/documents/invoice-pdf.js';
 import { invoicePdfFilename } from '../../src/services/invoice-pdf.service.js';
+import { buildStaticPixPayload, pixQrPng } from '../../src/services/pix.service.js';
 
 /** Os dados da fatura-modelo do escritório. */
 function modelInput(): InvoicePdfInput {
@@ -50,16 +55,12 @@ function modelInput(): InvoicePdfInput {
       status: 'PENDING',
       lastPaymentDate: null,
     },
+    pix: null,
   };
 }
 
-/**
- * Texto desenhado na página, uma linha por chamada de desenho.
- *
- * O `pdf-lib` escreve cada texto como string hexadecimal nos códigos WinAnsi;
- * para o português eles coincidem com o latin1.
- */
-async function pdfText(bytes: Uint8Array): Promise<string> {
+/** Operadores de desenho da página, já descomprimidos. */
+async function pageOperators(bytes: Uint8Array): Promise<string> {
   const pdf = await PDFDocument.load(bytes);
   const contents = pdf.getPage(0).node.Contents();
 
@@ -75,6 +76,18 @@ async function pdfText(bytes: Uint8Array): Promise<string> {
       operators += Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1');
     }
   }
+
+  return operators;
+}
+
+/**
+ * Texto desenhado na página, uma linha por chamada de desenho.
+ *
+ * O `pdf-lib` escreve cada texto como string hexadecimal nos códigos WinAnsi;
+ * para o português eles coincidem com o latin1.
+ */
+async function pdfText(bytes: Uint8Array): Promise<string> {
+  const operators = await pageOperators(bytes);
 
   return [...operators.matchAll(/<([0-9A-Fa-f]*)>\s*Tj/g)]
     .map((match) => Buffer.from(match[1] ?? '', 'hex').toString('latin1'))
@@ -180,6 +193,7 @@ describe('fatura em PDF', () => {
         notes: `${long}\n\n${long}`.slice(0, 500),
         amount: '9999999999.99',
       },
+      pix: null,
     });
 
     const pdf = await PDFDocument.load(bytes);
@@ -314,5 +328,128 @@ describe('fatura em PDF', () => {
     expect(invoicePdfFilename('FAT-2026-00001')).toBe('Fatura_FAT-2026-00001.pdf');
     expect(invoicePdfFilename('009/2026 "x"')).toBe('Fatura_009-2026-x.pdf');
     expect(invoicePdfFilename('///')).toBe('Fatura_sem-numero.pdf');
+  });
+});
+
+describe('bloco Pix abaixo do formulário', () => {
+  /** Pix de verdade, montado e conferido pelo serviço, para o valor dado. */
+  async function pixFor(amountCents: number, invoiceAmountCents = amountCents): Promise<InvoicePdfPix> {
+    const brCode = buildStaticPixPayload({
+      key: '11222333000181',
+      merchantName: 'Contábil São João Ltda',
+      merchantCity: 'São Paulo',
+      amountCents,
+      txid: 'FAT202600009',
+      description: 'Fatura 009-2026',
+    });
+
+    return {
+      brCode,
+      qrPng: await pixQrPng(brCode),
+      merchantName: 'CONTABIL SAO JOAO LTDA',
+      merchantCity: 'SAO PAULO',
+      keyLabel: 'CNPJ 11.222.333/0001-81',
+      amount: (amountCents / 100).toFixed(2),
+      invoiceAmount: (invoiceAmountCents / 100).toFixed(2),
+      partial: amountCents < invoiceAmountCents,
+      txid: 'FAT202600009',
+    };
+  }
+
+  /** Quantas imagens o arquivo embute (o dicionário de imagem não é comprimido). */
+  function imageCount(bytes: Uint8Array): number {
+    return Buffer.from(bytes).toString('latin1').split('/Subtype /Image').length - 1;
+  }
+
+  /**
+   * Os nomes de recurso do `pdf-lib` levam um sufixo aleatório
+   * (`/Helvetica-Bold-4821`); sem ele, dois PDFs iguais dão o mesmo texto.
+   */
+  function withoutRandomNames(operators: string): string {
+    return operators.replace(/(\/[A-Za-z][A-Za-z-]*?)-\d+(?=\s)/g, '$1');
+  }
+
+  it('traz título, QR Code, dados do recebedor, valor, TXID, copia e cola e o aviso', async () => {
+    const base = modelInput();
+    const pix = await pixFor(40_525);
+
+    const bytes = await renderInvoicePdf({
+      ...base,
+      company: { ...base.company, logo: null },
+      pix,
+    });
+
+    expect((await PDFDocument.load(bytes)).getPageCount()).toBe(1);
+    // Sem logo, a única imagem é o QR Code.
+    expect(imageCount(bytes)).toBe(1);
+
+    const text = await pdfText(bytes);
+    expect(text).toContain('PAGAMENTO VIA PIX');
+    expect(text).toContain('Beneficiário:');
+    expect(text).toContain('CONTABIL SAO JOAO LTDA');
+    expect(text).toContain('SAO PAULO');
+    expect(text).toContain('CNPJ 11.222.333/0001-81');
+    expect(text).toContain('Valor (R$):');
+    expect(text).not.toContain('Valor do saldo em aberto');
+    expect(text).toContain('Identificação (TXID):');
+    expect(text).toContain('FAT202600009');
+    expect(text).toContain('Fatura nº:');
+    expect(text).toContain('Vencimento:');
+    expect(text).toContain('10/10/2026');
+    expect(text).toContain('Pix Copia e Cola:');
+    expect(text).toContain('Pix estático: o pagamento é conferido e baixado manualmente');
+    expect(text).toContain('não confirma o pagamento.');
+
+    // O código sai inteiro, em linhas seguidas e sem perder os espaços do nome.
+    expect(text.split('\n').join('')).toContain(pix.brCode);
+  });
+
+  it('pagamento parcial: o bloco diz que o valor é o saldo em aberto', async () => {
+    const base = modelInput();
+
+    const text = await pdfText(
+      await renderInvoicePdf({
+        ...base,
+        invoice: { ...base.invoice, paidAmount: '100.00', outstanding: '305.25' },
+        pix: await pixFor(30_525, 40_525),
+      }),
+    );
+
+    expect(text).toContain('Valor do saldo em aberto (R$):');
+    expect(text).toContain('305,25');
+    expect(text).toContain('Valor da fatura: R$ 405,25');
+  });
+
+  it('o formulário do modelo é idêntico com e sem o bloco Pix', async () => {
+    const base = modelInput();
+
+    const without = withoutRandomNames(await pageOperators(await renderInvoicePdf(base)));
+    const withPix = withoutRandomNames(
+      await pageOperators(await renderInvoicePdf({ ...base, pix: await pixFor(40_525) })),
+    );
+
+    // O bloco só ACRESCENTA desenho depois do formulário: tudo o que a fatura
+    // sem Pix desenha vem, na mesma ordem e nas mesmas posições, no começo da
+    // fatura com Pix.
+    expect(withPix.length).toBeGreaterThan(without.length);
+    expect(withPix.startsWith(without)).toBe(true);
+  });
+
+  it('sem Pix (paga, cancelada, não configurado) o bloco não sai', async () => {
+    const base = modelInput();
+
+    const bytes = await renderInvoicePdf({
+      ...base,
+      company: { ...base.company, logo: null },
+      invoice: { ...base.invoice, status: 'PAID', paidAmount: '405.25', outstanding: '0.00' },
+      pix: null,
+    });
+
+    const text = await pdfText(bytes);
+    expect(text).not.toContain('PAGAMENTO VIA PIX');
+    expect(text).not.toContain('Pix Copia e Cola');
+    expect(imageCount(bytes)).toBe(0);
+    // Nem a fonte do copia e cola entra no arquivo.
+    expect(Buffer.from(bytes).toString('latin1')).not.toContain('/Courier');
   });
 });

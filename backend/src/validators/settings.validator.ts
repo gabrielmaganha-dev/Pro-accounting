@@ -2,6 +2,14 @@ import { z } from 'zod';
 
 import { BRAZILIAN_STATES, isValidCpfCnpj, onlyDigits } from '../utils/document.js';
 import { LOGO_MAX_SIDE_PX, pngDimensions } from '../utils/image.js';
+import {
+  PIX_KEY_TYPES,
+  PIX_MERCHANT_CITY_MAX,
+  PIX_MERCHANT_NAME_MAX,
+  normalizePixKey,
+  normalizePixText,
+  type PixKeyTypeValue,
+} from '../utils/pix-key.js';
 
 /**
  * Schemas da configuração do sistema.
@@ -265,3 +273,123 @@ export const updateGeneralSchema = z.object({
 });
 
 export type UpdateGeneralInput = z.infer<typeof updateGeneralSchema>;
+
+/**
+ * Pix (estático): dados do recebedor que vão no QR Code de cada fatura.
+ *
+ * Tudo é normalizado AQUI (ver `utils/pix-key.ts`): o que é gravado é o que
+ * entra no BR Code, e é isso que a tela mostra de volta depois de salvar.
+ *
+ * Desligado, aceita os campos pela metade — o administrador pode salvar um
+ * rascunho enquanto confere a chave com o banco. Ligado, exige tudo: um QR
+ * Code sem chave ou sem beneficiário seria recusado pelo app do pagador. O
+ * banco tem a mesma regra (`settings_pix_complete`); repetir aqui é o que dá
+ * a mensagem campo a campo.
+ */
+const nullableRaw = z
+  .string({ invalid_type_error: 'Use texto.' })
+  .max(200, 'Texto longo demais.')
+  .nullable()
+  .optional()
+  .transform((value) => {
+    const trimmed = value?.trim() ?? '';
+    return trimmed.length === 0 ? null : trimmed;
+  });
+
+export const updatePixSchema = z
+  .object({
+    enabled: z.boolean({
+      required_error: 'Informe se o Pix fica ligado ou desligado.',
+      invalid_type_error: 'Informe se o Pix fica ligado ou desligado.',
+    }),
+    keyType: z
+      .enum(PIX_KEY_TYPES, {
+        errorMap: () => ({ message: 'Tipo de chave inválido. Use CPF, CNPJ, e-mail, telefone ou chave aleatória.' }),
+      })
+      .nullable()
+      .optional()
+      .transform((value) => value ?? null),
+    key: nullableRaw,
+    merchantName: nullableRaw,
+    merchantCity: nullableRaw,
+  })
+  .transform((data, context) => {
+    const issue = (field: string, message: string) =>
+      context.addIssue({ code: z.ZodIssueCode.custom, path: [field], message });
+
+    let key: string | null = null;
+
+    if (data.key !== null) {
+      if (data.keyType === null) {
+        issue('keyType', 'Selecione o tipo da chave Pix.');
+      } else {
+        const result = normalizePixKey(data.keyType, data.key);
+        if (result.ok) key = result.key;
+        else issue('key', result.message);
+      }
+    }
+
+    const text = (field: 'merchantName' | 'merchantCity', max: number, label: string) => {
+      const raw = data[field];
+      if (raw === null) return null;
+
+      const normalized = normalizePixText(raw);
+
+      if (normalized.length === 0) {
+        issue(field, `Use letras ou números no ${label}.`);
+        return null;
+      }
+
+      if (normalized.length > max) {
+        issue(
+          field,
+          `O ${label} pode ter no máximo ${max} caracteres (sem acentos), como exige o Pix. ` +
+            `Hoje tem ${normalized.length}: abrevie.`,
+        );
+        return null;
+      }
+
+      return normalized;
+    };
+
+    const merchantName = text('merchantName', PIX_MERCHANT_NAME_MAX, 'nome do beneficiário');
+    const merchantCity = text('merchantCity', PIX_MERCHANT_CITY_MAX, 'nome da cidade');
+
+    if (data.enabled) {
+      if (data.keyType === null) issue('keyType', 'Selecione o tipo da chave para ligar o Pix.');
+      if (data.key === null) issue('key', 'Informe a chave Pix para ligar o recebimento.');
+      if (data.merchantName === null) {
+        issue('merchantName', 'Informe o nome do beneficiário para ligar o Pix.');
+      }
+      if (data.merchantCity === null) {
+        issue('merchantCity', 'Informe a cidade do beneficiário para ligar o Pix.');
+      }
+    }
+
+    return {
+      enabled: data.enabled,
+      keyType: data.keyType as PixKeyTypeValue | null,
+      key,
+      merchantName,
+      merchantCity,
+    };
+  });
+
+export type UpdatePixInput = z.infer<typeof updatePixSchema>;
+
+/**
+ * O que o FUNCIONÁRIO pode no módulo de faturas. O administrador sempre pode
+ * tudo; estas chaves só restringem o outro perfil.
+ */
+export const updatePermissionsSchema = z.object({
+  employeesCanIssueInvoices: z.boolean({
+    required_error: 'Informe se o funcionário pode emitir faturas.',
+    invalid_type_error: 'Informe se o funcionário pode emitir faturas.',
+  }),
+  employeesCanRegisterPayments: z.boolean({
+    required_error: 'Informe se o funcionário pode registrar pagamentos.',
+    invalid_type_error: 'Informe se o funcionário pode registrar pagamentos.',
+  }),
+});
+
+export type UpdatePermissionsInput = z.infer<typeof updatePermissionsSchema>;

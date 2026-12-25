@@ -96,8 +96,8 @@ describe('pagamento inválido (diálogo de registro)', () => {
     renderWithProviders(<PaymentHarness outstanding="600.00" />, { user: EMPLOYEE });
 
     expect(await screen.findByLabelText('Valor recebido *')).toHaveValue('600,00');
-    expect(screen.getByLabelText('Data do pagamento *')).toHaveValue(todayIso());
-    expect(screen.getByLabelText('Data do pagamento *')).toHaveAttribute('max', todayIso());
+    expect(screen.getByLabelText('Data do recebimento *')).toHaveValue(todayIso());
+    expect(screen.getByLabelText('Data do recebimento *')).toHaveAttribute('max', todayIso());
   });
 
   it('recusa valor zero', async () => {
@@ -129,7 +129,7 @@ describe('pagamento inválido (diálogo de registro)', () => {
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
 
-    const date = await screen.findByLabelText('Data do pagamento *');
+    const date = await screen.findByLabelText('Data do recebimento *');
     await user.clear(date);
     await user.type(date, todayIso(tomorrow));
     await user.click(screen.getByRole('button', { name: /revisar|continuar|avançar/i }));

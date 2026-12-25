@@ -1,3 +1,6 @@
+/** Tipos de chave Pix aceitos pelo Banco Central. */
+export type PixKeyType = 'CPF' | 'CNPJ' | 'EMAIL' | 'PHONE' | 'EVP';
+
 export interface Settings {
   id: string;
 
@@ -29,6 +32,23 @@ export interface Settings {
   currency: string;
   timeZone: string;
   dateFormat: string;
+
+  // --- Pix (estático) ---
+  /**
+   * A chave Pix não é segredo: ela vai impressa em todo QR Code entregue ao
+   * cliente. Por isso a API a devolve inteira para qualquer perfil.
+   */
+  pixEnabled: boolean;
+  pixKeyType: PixKeyType | null;
+  /** Já normalizada pela API: só dígitos (CPF/CNPJ), `+55…` (telefone), minúsculas. */
+  pixKey: string | null;
+  /** Sem acento e em maiúsculas — exatamente o texto que sai no BR Code. */
+  pixMerchantName: string | null;
+  pixMerchantCity: string | null;
+
+  // --- Permissões do funcionário (o administrador sempre pode tudo) ---
+  employeesCanIssueInvoices: boolean;
+  employeesCanRegisterPayments: boolean;
 
   updatedAt: string;
   updatedBy: string | null;
@@ -75,6 +95,23 @@ export interface GeneralPayload {
   currency: string;
   timeZone: string;
   dateFormat: string;
+}
+
+/**
+ * Corpo de `PUT /settings/pix`. Desligado, aceita campos pela metade (rascunho);
+ * ligado, a API exige todos.
+ */
+export interface PixPayload {
+  enabled: boolean;
+  keyType: PixKeyType | null;
+  key: string | null;
+  merchantName: string | null;
+  merchantCity: string | null;
+}
+
+export interface PermissionsPayload {
+  employeesCanIssueInvoices: boolean;
+  employeesCanRegisterPayments: boolean;
 }
 
 export interface ProfilePayload {

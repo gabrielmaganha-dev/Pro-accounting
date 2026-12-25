@@ -8,6 +8,8 @@ import type {
   UpdateAppearanceInput,
   UpdateCompanyInput,
   UpdateGeneralInput,
+  UpdatePermissionsInput,
+  UpdatePixInput,
 } from '../validators/settings.validator.js';
 
 /**
@@ -106,6 +108,31 @@ export async function updateAppearance(input: UpdateAppearanceInput, actor: Auth
 }
 
 export async function updateGeneral(input: UpdateGeneralInput, actor: AuthenticatedUser) {
+  await getSettings();
+  return save(input, actor);
+}
+
+/**
+ * Dados do Pix estático. Os campos chegam já validados e normalizados; o
+ * banco confere de novo que o Pix só fica ligado com todos preenchidos.
+ */
+export async function updatePix(input: UpdatePixInput, actor: AuthenticatedUser) {
+  await getSettings();
+
+  return save(
+    {
+      pixEnabled: input.enabled,
+      pixKeyType: input.keyType,
+      pixKey: input.key,
+      pixMerchantName: input.merchantName,
+      pixMerchantCity: input.merchantCity,
+    },
+    actor,
+  );
+}
+
+/** O que o funcionário pode emitir e baixar no módulo de faturas. */
+export async function updatePermissions(input: UpdatePermissionsInput, actor: AuthenticatedUser) {
   await getSettings();
   return save(input, actor);
 }

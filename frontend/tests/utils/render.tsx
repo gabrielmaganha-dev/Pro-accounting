@@ -38,10 +38,19 @@ function createTestQueryClient(): QueryClient {
   });
 }
 
-/** Mostra a rota atual na tela, para as asserções de navegação. */
+/**
+ * Mostra a rota atual na tela, para as asserções de navegação. A query string
+ * fica num elemento à parte: as asserções de caminho continuam valendo, e quem
+ * precisa conferir um parâmetro (ex.: `?processar=1` removido) olha o outro.
+ */
 function LocationProbe() {
   const location = useLocation();
-  return <div data-testid="location">{location.pathname}</div>;
+  return (
+    <>
+      <div data-testid="location">{location.pathname}</div>
+      <div data-testid="location-search">{location.search}</div>
+    </>
+  );
 }
 
 /**

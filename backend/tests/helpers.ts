@@ -1,5 +1,15 @@
 import type { UserRole } from '@prisma/client';
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from 'fastify';
+import jsQRModule from 'jsqr';
+import {
+  PDFArray,
+  PDFDocument,
+  PDFRawStream,
+  PDFRef,
+  decodePDFRawStream,
+  type PDFObject,
+} from 'pdf-lib';
+import { PNG } from 'pngjs';
 
 import { buildApp } from '../src/app.js';
 import { prisma } from '../src/config/prisma.js';
@@ -227,4 +237,53 @@ export async function apiCreateInvoice(
     status: string;
     outstanding: string;
   };
+}
+
+// ---------------------------------------------------------------------------
+// PDF
+// ---------------------------------------------------------------------------
+
+/**
+ * Texto desenhado na primeira página de um PDF, uma linha por chamada de
+ * desenho. O `pdf-lib` grava cada texto como hexadecimal nos códigos WinAnsi,
+ * que para o português coincidem com o latin1.
+ */
+export async function pdfText(bytes: Uint8Array): Promise<string> {
+  const pdf = await PDFDocument.load(bytes);
+  const contents = pdf.getPage(0).node.Contents();
+
+  const resolve = (object: PDFObject | undefined) =>
+    object instanceof PDFRef ? pdf.context.lookup(object) : object;
+
+  const streams =
+    contents instanceof PDFArray ? contents.asArray().map(resolve) : [resolve(contents)];
+
+  let operators = '';
+  for (const stream of streams) {
+    if (stream instanceof PDFRawStream) {
+      operators += Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1');
+    }
+  }
+
+  return [...operators.matchAll(/<([0-9A-Fa-f]*)>\s*Tj/g)]
+    .map((match) => Buffer.from(match[1] ?? '', 'hex').toString('latin1'))
+    .join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// QR Code
+// ---------------------------------------------------------------------------
+
+/**
+ * O `jsqr` é CommonJS com `__esModule`: conforme o carregador (vitest ou Node
+ * puro), o import padrão chega como a função ou como o objeto que a traz em
+ * `default`. Aceitar os dois deixa o teste independente disso.
+ */
+const decodeQr = ((jsQRModule as unknown as { default?: unknown }).default ??
+  jsQRModule) as typeof jsQRModule.default;
+
+/** Lê um QR Code em PNG como a câmera leria: pixels -> texto (ou `null`). */
+export function readQrCode(png: Buffer): string | null {
+  const image = PNG.sync.read(png);
+  return decodeQr(Uint8ClampedArray.from(image.data), image.width, image.height)?.data ?? null;
 }

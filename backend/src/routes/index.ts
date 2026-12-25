@@ -7,6 +7,7 @@ import { contractRoutes } from './contract.routes.js';
 import { dashboardRoutes } from './dashboard.routes.js';
 import { financeRoutes } from './finance.routes.js';
 import { healthRoutes } from './health.routes.js';
+import { invoiceBatchRoutes } from './invoice-batch.routes.js';
 import { invoiceRoutes } from './invoice.routes.js';
 import { notificationRoutes } from './notification.routes.js';
 import { paymentRoutes } from './payment.routes.js';
@@ -25,6 +26,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   await app.register(clientRoutes);
   await app.register(contractRoutes);
   await app.register(invoiceRoutes);
+  await app.register(invoiceBatchRoutes);
   await app.register(paymentRoutes);
   await app.register(financeRoutes);
   await app.register(reportRoutes);

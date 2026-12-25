@@ -5,6 +5,7 @@ import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 
 import { ClientPicker } from '@/components/clients/ClientPicker';
+import { CompetenceInput } from '@/components/common/CompetenceInput';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
@@ -31,6 +32,7 @@ import { useServerFieldErrors } from '@/hooks/use-server-field-errors';
 import type { ClientSummary } from '@/types/client';
 import { CONTRACT_STATUS_LABELS } from '@/types/dashboard';
 import type { Invoice, InvoicePayload } from '@/types/invoice';
+import { isValidCompetence } from '@/utils/competence';
 import { formatCurrency } from '@/utils/format';
 import { maskCurrency, parseCurrency, toCurrencyInput } from '@/utils/mask';
 import { todayIso } from '@/utils/date';
@@ -69,6 +71,13 @@ const invoiceFormSchema = z
 
     issueDate: z.string().min(1, 'Informe a data de emissão.'),
     dueDate: z.string().min(1, 'Informe o vencimento.'),
+
+    /** Vazio = sem competência. `YYYY-MM`, como o `CompetenceInput` entrega. */
+    competence: z
+      .string()
+      .refine((value) => value === '' || isValidCompetence(value), {
+        message: 'Competência inválida. Use mês/ano.',
+      }),
   })
   .refine((data) => data.dueDate >= data.issueDate, {
     message: 'O vencimento não pode ser anterior à data de emissão.',
@@ -122,12 +131,16 @@ export function InvoiceForm({
           amount: '',
           issueDate: todayIso(),
           dueDate: '',
+          competence: '',
         },
   });
 
+  // 409 tem dois donos: a competência já faturada para o contrato e o número
+  // repetido. A mensagem da API diz qual é, e o campo certo fica em vermelho.
   useServerFieldErrors(form, serverError, {
     conflictField: 'number',
     conflictPattern: /número/i,
+    conflicts: [{ field: 'competence', pattern: /competência/i }],
   });
 
   // Só busca sugestão de número numa emissão nova: numa edição a fatura já tem
@@ -385,6 +398,34 @@ export function InvoiceForm({
               )}
             />
 
+            <FormField
+              control={form.control}
+              name="competence"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Competência</FormLabel>
+                  <FormControl>
+                    {/* Mês e ano em seletores: entrega YYYY-MM, o formato da
+                        API, em qualquer navegador (o `type="month"` vira texto
+                        livre no Firefox e no Safari de computador). */}
+                    <CompetenceInput
+                      ref={field.ref}
+                      value={field.value}
+                      onChange={field.onChange}
+                      onBlur={field.onBlur}
+                      clearable
+                      disabled={isSubmitting}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    Mês a que a cobrança se refere. Opcional — mas, com contrato, impede duas
+                    faturas do mesmo contrato no mesmo mês.
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
             <div className="md:col-span-2">
               <FormField
                 control={form.control}
@@ -482,6 +523,7 @@ function toFormValues(invoice: Invoice): InvoiceFormValues {
     amount: toCurrencyInput(invoice.amount),
     issueDate: invoice.issueDate,
     dueDate: invoice.dueDate,
+    competence: invoice.competence ?? '',
   };
 }
 
@@ -502,5 +544,8 @@ function toPayload(values: InvoiceFormValues): InvoicePayload {
     amount: parseCurrency(values.amount),
     issueDate: values.issueDate,
     dueDate: values.dueDate,
+    // `null` explícito pelo mesmo motivo do contrato: limpar o campo numa
+    // edição precisa apagar a competência gravada.
+    competence: values.competence === '' ? null : values.competence,
   };
 }

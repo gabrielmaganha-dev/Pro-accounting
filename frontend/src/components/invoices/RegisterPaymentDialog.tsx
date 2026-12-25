@@ -108,7 +108,7 @@ export function RegisterPaymentDialog({
     }
 
     if (!paymentDate) {
-      setError('Informe a data do pagamento.');
+      setError('Informe a data do recebimento.');
       return;
     }
 
@@ -190,12 +190,12 @@ export function RegisterPaymentDialog({
               <p className="text-xs text-muted-foreground">
                 {isPartial
                   ? `Pagamento parcial — restarão ${formatCurrency((remainingCents / 100).toFixed(2))}.`
-                  : 'Preenchido com o saldo em aberto.'}
+                  : 'Preenchido com o saldo em aberto. Ajuste se o cliente pagou outro valor.'}
               </p>
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="payment-date">Data do pagamento *</Label>
+              <Label htmlFor="payment-date">Data do recebimento *</Label>
               <Input
                 id="payment-date"
                 type="date"
@@ -234,11 +234,15 @@ export function RegisterPaymentDialog({
               <Textarea
                 id="payment-notes"
                 rows={2}
-                placeholder="Ex.: comprovante enviado por e-mail."
+                placeholder="Ex.: Pix conferido no extrato de 15/12; comprovante por e-mail."
                 value={notes}
                 onChange={(event) => setNotes(event.target.value)}
                 disabled={isBusy}
               />
+              <p className="text-xs text-muted-foreground">
+                Opcional. Fica no histórico da fatura — útil para dizer onde o pagamento foi
+                conferido.
+              </p>
             </div>
           </div>
         ) : (

@@ -23,6 +23,8 @@ export async function downloadFile(path: string, fallbackName: string): Promise<
 export interface FetchedFile {
   blob: Blob;
   filename: string;
+  /** Cabeçalhos da resposta — o ZIP do lote diz por eles se há próxima parte. */
+  headers: Headers;
 }
 
 /**
@@ -32,9 +34,24 @@ export interface FetchedFile {
 export async function fetchFile(path: string, fallbackName: string): Promise<FetchedFile> {
   const token = tokenStorage.get();
 
-  const response = await fetch(`${env.apiUrl}${path}`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
+  let response: Response;
+
+  try {
+    response = await fetch(`${env.apiUrl}${path}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+
+    // Sem isto a falha de rede chegava ao toast como "Failed to fetch" — em
+    // inglês e sem dizer o que fazer. Vira o mesmo `ApiError` NETWORK_ERROR do
+    // `apiRequest`, e as telas tratam download e consulta do mesmo jeito.
+    throw new ApiError(
+      'Não foi possível conectar ao servidor. Verifique sua conexão e tente de novo.',
+      0,
+      'NETWORK_ERROR',
+    );
+  }
 
   if (!response.ok) {
     // A recusa vem em JSON mesmo nestas rotas — só o sucesso é arquivo.
@@ -64,7 +81,7 @@ export async function fetchFile(path: string, fallbackName: string): Promise<Fet
   const disposition = response.headers.get('Content-Disposition') ?? '';
   const match = /filename="?([^"]+)"?/.exec(disposition);
 
-  return { blob, filename: match?.[1] ?? fallbackName };
+  return { blob, filename: match?.[1] ?? fallbackName, headers: response.headers };
 }
 
 /** Salva um arquivo já em memória com o nome dado. */

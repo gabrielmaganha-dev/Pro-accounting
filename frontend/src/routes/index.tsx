@@ -13,6 +13,9 @@ import { ClientsListPage } from '@/pages/clients/ClientsListPage';
 import { ContractDetailPage } from '@/pages/contracts/ContractDetailPage';
 import { ContractFormPage } from '@/pages/contracts/ContractFormPage';
 import { ContractsListPage } from '@/pages/contracts/ContractsListPage';
+import { InvoiceBatchDetailPage } from '@/pages/invoices/InvoiceBatchDetailPage';
+import { InvoiceBatchNewPage } from '@/pages/invoices/InvoiceBatchNewPage';
+import { InvoiceBatchesListPage } from '@/pages/invoices/InvoiceBatchesListPage';
 import { InvoiceDetailPage } from '@/pages/invoices/InvoiceDetailPage';
 import { InvoiceFormPage } from '@/pages/invoices/InvoiceFormPage';
 import { InvoicesListPage } from '@/pages/invoices/InvoicesListPage';
@@ -106,6 +109,13 @@ export function AppRoutes() {
               id. */}
           <Route path="/faturas" element={<InvoicesListPage />} />
           <Route path="/faturas/nova" element={<InvoiceFormPage />} />
+          {/* Lotes — só administradores. Sem guard de rota de propósito: o
+              funcionário que chega por link vê "acesso restrito" com o
+              motivo, em vez de cair no painel sem entender. A API recusa
+              /invoice-batches para ele de qualquer forma. */}
+          <Route path="/faturas/lote/novo" element={<InvoiceBatchNewPage />} />
+          <Route path="/faturas/lotes" element={<InvoiceBatchesListPage />} />
+          <Route path="/faturas/lotes/:id" element={<InvoiceBatchDetailPage />} />
           <Route path="/faturas/:id" element={<InvoiceDetailPage />} />
           <Route path="/faturas/:id/editar" element={<InvoiceFormPage />} />
 

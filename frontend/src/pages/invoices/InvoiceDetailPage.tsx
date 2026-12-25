@@ -5,6 +5,8 @@ import {
   CircleDollarSign,
   FileText,
   History,
+  Info,
+  Layers,
   ReceiptText,
   RotateCcw,
   SquareArrowOutUpRight,
@@ -21,6 +23,7 @@ import { SummaryTile } from '@/components/common/SummaryTile';
 import { TableSkeleton } from '@/components/common/TableSkeleton';
 import { ContractStatusBadge } from '@/components/contracts/ContractStatusBadge';
 import { InvoicePdfMenu } from '@/components/invoices/InvoicePdfMenu';
+import { InvoicePixCard } from '@/components/invoices/InvoicePixCard';
 import { InvoiceStatusBadge } from '@/components/invoices/InvoiceStatusBadge';
 import { RegisterPaymentDialog } from '@/components/invoices/RegisterPaymentDialog';
 import {
@@ -54,6 +57,7 @@ import {
   useRemovePayment,
   useUpdateInvoiceStatus,
 } from '@/hooks/use-invoices';
+import { useInvoicePermissions } from '@/hooks/use-settings';
 import { cn } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import { PAYMENT_METHOD_LABELS } from '@/types/dashboard';
@@ -62,17 +66,21 @@ import {
   type Invoice,
   type InvoiceHistoryEntry,
 } from '@/types/invoice';
+import { formatCompetence } from '@/utils/competence';
+import { onlyDigits } from '@/utils/document';
 import {
   formatCpfCnpj,
   formatCurrency,
   formatDate,
   formatDateTime,
+  formatZipCode,
 } from '@/utils/format';
 
 export function InvoiceDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { canIssueInvoices, canRegisterPayments } = useInvoicePermissions();
 
   const { data: invoice, isPending, isError, error, refetch, isFetching } = useInvoice(id);
   const statusMutation = useUpdateInvoiceStatus();
@@ -126,7 +134,9 @@ export function InvoiceDetailPage() {
 
   const isCancelled = invoice.storedStatus === 'CANCELLED';
   const isSettled = Number(invoice.outstanding) === 0;
-  const canReceivePayment = !isCancelled && !isSettled;
+  // Saldo, situação E permissão: o administrador pode ter restringido a baixa
+  // manual aos administradores (Configurações → Permissões).
+  const canReceivePayment = !isCancelled && !isSettled && canRegisterPayments;
 
   return (
     <div className="space-y-5">
@@ -168,7 +178,7 @@ export function InvoiceDetailPage() {
 
           <InvoicePdfMenu invoice={invoice} />
 
-          {!isCancelled && (
+          {!isCancelled && canIssueInvoices && (
             <Button variant="outline" asChild>
               <Link to={`/faturas/${invoice.id}/editar`}>Editar</Link>
             </Button>
@@ -241,7 +251,7 @@ export function InvoiceDetailPage() {
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="fatura">
+        <TabsContent value="fatura" className="space-y-4">
           <Card>
             <CardHeader className="pb-4">
               <CardTitle className="text-base">Dados da fatura</CardTitle>
@@ -267,6 +277,37 @@ export function InvoiceDetailPage() {
               <Field label="Emitida em" value={formatDateTime(invoice.createdAt)} />
               <Field label="Última atualização" value={formatDateTime(invoice.updatedAt)} />
 
+              <Field
+                label="Competência"
+                value={invoice.competence ? formatCompetence(invoice.competence) : null}
+                emptyLabel="Sem competência"
+              />
+              <div>
+                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                  Lote
+                </p>
+                <p className="mt-1 text-sm text-foreground">
+                  {/* A tela do lote é só do administrador: para o funcionário
+                      o link levaria a "Acesso restrito". Ele vê o número. */}
+                  {invoice.batch && isAdmin ? (
+                    <Link
+                      to={`/faturas/lotes/${invoice.batch.id}`}
+                      className="inline-flex items-center gap-1 font-medium text-brand-700 underline-offset-2 hover:underline"
+                    >
+                      <Layers className="size-3.5" aria-hidden="true" />
+                      {invoice.batch.number}
+                    </Link>
+                  ) : invoice.batch ? (
+                    <span className="inline-flex items-center gap-1">
+                      <Layers className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                      {invoice.batch.number}
+                    </span>
+                  ) : (
+                    <span className="text-muted-foreground">Emitida individualmente</span>
+                  )}
+                </p>
+              </div>
+
               <div className="sm:col-span-2 lg:col-span-3">
                 <Field label="Descrição" value={invoice.description} multiline />
               </div>
@@ -276,14 +317,26 @@ export function InvoiceDetailPage() {
               </div>
             </CardContent>
           </Card>
+
+          <InvoicePixCard
+            invoiceId={invoice.id}
+            isAdmin={isAdmin}
+            canRegisterPayments={canRegisterPayments}
+          />
         </TabsContent>
 
         <TabsContent value="pagamentos">
-          <PaymentsTab invoice={invoice} isAdmin={isAdmin} />
+          <PaymentsTab
+            invoice={invoice}
+            isAdmin={isAdmin}
+            canRegisterPayments={canRegisterPayments}
+          />
         </TabsContent>
 
         <TabsContent value="vinculos">
           <div className="grid gap-4 lg:grid-cols-2">
+            <RecipientSnapshotCard invoice={invoice} />
+
             <Card>
               <CardHeader className="pb-4">
                 <CardTitle className="text-base">Cliente</CardTitle>
@@ -499,6 +552,68 @@ function statusExplanation(invoice: Invoice): string {
   }
 }
 
+/**
+ * Destinatário como saiu na fatura: os dados copiados do cadastro no dia da
+ * emissão. O cadastro atual (cartão "Cliente") pode ter mudado depois — e a
+ * diferença é avisada, porque quem liga para cobrar precisa saber que o
+ * documento na mão do cliente traz outro nome ou outro CNPJ.
+ */
+function RecipientSnapshotCard({ invoice }: { invoice: Invoice }) {
+  const snapshot = invoice.clientSnapshot;
+
+  const diverges =
+    snapshot.name !== invoice.client.name ||
+    onlyDigits(snapshot.cpfCnpj) !== onlyDigits(invoice.client.cpfCnpj);
+
+  const address = [
+    [snapshot.street, snapshot.number].filter(Boolean).join(', '),
+    snapshot.complement,
+    snapshot.neighborhood,
+    [snapshot.city, snapshot.state].filter(Boolean).join('/'),
+    snapshot.zipCode ? `CEP ${formatZipCode(snapshot.zipCode)}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader className="pb-4">
+        <CardTitle className="text-base">Destinatário na emissão</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="min-w-0">
+          <p className="break-words font-medium text-foreground">{snapshot.name || '—'}</p>
+          <p className="break-words text-sm text-muted-foreground">
+            {snapshot.companyName ? `${snapshot.companyName} · ` : ''}
+            {formatCpfCnpj(snapshot.cpfCnpj)}
+            {snapshot.email ? ` · ${snapshot.email}` : ''}
+          </p>
+          {address && <p className="mt-1 break-words text-sm text-muted-foreground">{address}</p>}
+        </div>
+
+        {(diverges || snapshot.backfilled) && (
+          <div className="space-y-1 text-xs text-muted-foreground">
+            {diverges && (
+              <p className="flex gap-1.5">
+                <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                O cadastro atual do cliente mudou depois da emissão (nome ou documento). A fatura
+                continua com os dados acima, que são os do documento enviado.
+              </p>
+            )}
+            {snapshot.backfilled && (
+              <p className="flex gap-1.5">
+                <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                Fatura anterior à cópia automática: estes dados vieram do cadastro em{' '}
+                {formatDateTime(snapshot.capturedAt)}, não do dia da emissão.
+              </p>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 function Field({
   label,
   value,
@@ -525,7 +640,15 @@ function Field({
 }
 
 /** Lista de pagamentos, com estorno para administradores. */
-function PaymentsTab({ invoice, isAdmin }: { invoice: Invoice; isAdmin: boolean }) {
+function PaymentsTab({
+  invoice,
+  isAdmin,
+  canRegisterPayments,
+}: {
+  invoice: Invoice;
+  isAdmin: boolean;
+  canRegisterPayments: boolean;
+}) {
   const {
     data: payments,
     isPending,
@@ -566,10 +689,14 @@ function PaymentsTab({ invoice, isAdmin }: { invoice: Invoice; isAdmin: boolean 
       <Card>
         <EmptyState
           title="Nenhum pagamento registrado"
+          // Sem a permissão o botão não aparece: mandar usá-lo deixaria o
+          // funcionário procurando um botão que não existe.
           description={
             invoice.storedStatus === 'CANCELLED'
               ? 'Esta fatura foi cancelada antes de receber qualquer pagamento.'
-              : 'Use o botão "Registrar pagamento" quando o valor entrar.'
+              : canRegisterPayments
+                ? 'Use o botão "Registrar pagamento" quando o valor entrar.'
+                : 'Quando o valor entrar, peça a um administrador para registrar o pagamento.'
           }
           icon={CircleDollarSign}
           compact

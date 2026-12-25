@@ -5,6 +5,7 @@ import {
   deleteInvoice,
   getInvoiceById,
   getInvoiceHistory,
+  getInvoiceSummary,
   listInvoicePayments,
   listInvoices,
   registerPayment,
@@ -15,6 +16,7 @@ import {
 } from '../services/invoice.service.js';
 import { recordAudit } from '../services/audit.service.js';
 import { buildInvoicePdf } from '../services/invoice-pdf.service.js';
+import { getInvoicePix } from '../services/pix.service.js';
 import { ok } from '../utils/api-response.js';
 import { AppError } from '../utils/app-error.js';
 import { validate } from '../utils/validate.js';
@@ -43,6 +45,20 @@ export async function listInvoicesController(request: FastifyRequest, reply: Fas
   const result = await listInvoices(query);
 
   return reply.status(200).send(ok(result));
+}
+
+/**
+ * GET /api/invoices/summary
+ *
+ * Mesmo validador da listagem: os totais precisam aceitar exatamente os
+ * filtros que a tabela aceita, senão o quadro somaria um recorte diferente do
+ * que está na tela. Paginação e ordenação, se vierem, são ignoradas.
+ */
+export async function invoiceSummaryController(request: FastifyRequest, reply: FastifyReply) {
+  const query = validate(listInvoicesQuerySchema, request.query);
+  const summary = await getInvoiceSummary(query);
+
+  return reply.status(200).send(ok(summary));
 }
 
 /** GET /api/invoices/next-number */
@@ -97,6 +113,25 @@ export async function invoicePdfController(request: FastifyRequest, reply: Fasti
     .send(file.body);
 }
 
+/**
+ * GET /api/invoices/:id/pix
+ *
+ * Pix estático da fatura. Indisponível (paga, cancelada, Pix não configurado
+ * ou desligado) também é 200: não é erro, é uma situação que a ficha exibe
+ * com a mensagem que vem em `message`.
+ */
+export async function invoicePixController(request: FastifyRequest, reply: FastifyReply) {
+  const { id } = validate(invoiceIdParamSchema, request.params);
+  const pix = await getInvoicePix(id);
+
+  return reply
+    .status(200)
+    // O QR Code carrega o saldo do momento: depois de um pagamento parcial o
+    // valor muda, e um cache devolveria o código antigo, com o valor errado.
+    .header('Cache-Control', 'private, no-store')
+    .send(ok(pix));
+}
+
 /** GET /api/invoices/:id/history */
 export async function getInvoiceHistoryController(request: FastifyRequest, reply: FastifyReply) {
   const { id } = validate(invoiceIdParamSchema, request.params);
@@ -130,7 +165,12 @@ export async function createInvoiceController(request: FastifyRequest, reply: Fa
     entity: 'INVOICE',
     entityId: invoice.id,
     entityLabel: invoice.number,
-    metadata: { clientId: invoice.clientId, valor: invoice.amount, vencimento: invoice.dueDate },
+    metadata: {
+      clientId: invoice.clientId,
+      valor: invoice.amount,
+      vencimento: invoice.dueDate,
+      competencia: invoice.competence,
+    },
   });
 
   // 201 com o recurso criado: a interface precisa do id para redirecionar

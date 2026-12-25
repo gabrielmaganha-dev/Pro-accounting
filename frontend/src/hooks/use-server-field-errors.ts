@@ -15,6 +15,12 @@ interface Options<TValues extends FieldValues> {
   conflictField?: Path<TValues>;
   /** Só aplica o 409 ao campo quando a mensagem casa com este padrão. */
   conflictPattern?: RegExp;
+  /**
+   * Mais de um campo pode receber 409 — a fatura recusa número repetido E
+   * competência já faturada para o contrato. Vale a primeira regra cujo padrão
+   * casar com a mensagem.
+   */
+  conflicts?: Array<{ field: Path<TValues>; pattern: RegExp }>;
 }
 
 /**
@@ -28,7 +34,7 @@ interface Options<TValues extends FieldValues> {
 export function useServerFieldErrors<TValues extends FieldValues>(
   form: UseFormReturn<TValues>,
   error: unknown,
-  { conflictField, conflictPattern }: Options<TValues> = {},
+  { conflictField, conflictPattern, conflicts = [] }: Options<TValues> = {},
 ): void {
   useEffect(() => {
     if (!(error instanceof ApiError)) return;
@@ -47,13 +53,17 @@ export function useServerFieldErrors<TValues extends FieldValues>(
       focused = true;
     }
 
-    const isFieldConflict =
-      error.status === 409 &&
-      conflictField !== undefined &&
-      (conflictPattern === undefined || conflictPattern.test(error.message));
+    if (focused || error.status !== 409) return;
 
-    if (!focused && isFieldConflict) {
-      form.setError(conflictField, { type: 'server', message: error.message }, { shouldFocus: true });
+    const target =
+      conflicts.find((rule) => rule.pattern.test(error.message))?.field ??
+      (conflictField !== undefined &&
+      (conflictPattern === undefined || conflictPattern.test(error.message))
+        ? conflictField
+        : undefined);
+
+    if (target !== undefined) {
+      form.setError(target, { type: 'server', message: error.message }, { shouldFocus: true });
     }
     // `form` é estável entre renderizações; o efeito reage só a um erro novo.
     // eslint-disable-next-line react-hooks/exhaustive-deps

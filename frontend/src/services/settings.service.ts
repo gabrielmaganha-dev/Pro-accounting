@@ -3,6 +3,8 @@ import type {
   AppearancePayload,
   CompanyPayload,
   GeneralPayload,
+  PermissionsPayload,
+  PixPayload,
   ProfilePayload,
   Settings,
   SettingsResponse,
@@ -23,6 +25,14 @@ export async function updateAppearance(payload: AppearancePayload): Promise<Sett
 
 export async function updateGeneral(payload: GeneralPayload): Promise<Settings> {
   return apiRequest<Settings>('/settings/general', { method: 'PUT', body: payload });
+}
+
+export async function updatePix(payload: PixPayload): Promise<Settings> {
+  return apiRequest<Settings>('/settings/pix', { method: 'PUT', body: payload });
+}
+
+export async function updatePermissions(payload: PermissionsPayload): Promise<Settings> {
+  return apiRequest<Settings>('/settings/permissions', { method: 'PUT', body: payload });
 }
 
 export async function updateOwnProfile(payload: ProfilePayload): Promise<AuthUser> {

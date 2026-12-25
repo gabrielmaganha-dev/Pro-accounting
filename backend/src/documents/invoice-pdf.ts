@@ -32,6 +32,15 @@ import type { EffectiveInvoiceStatus } from '../utils/invoice-status.js';
  *
  * Este módulo só DESENHA. Buscar a fatura e decidir qual logo usar fica em
  * `services/invoice-pdf.service.ts`; aqui nada toca no banco.
+ *
+ * ── Bloco Pix ───────────────────────────────────────────────────────────────
+ *
+ * O formulário do modelo (0–422 px) termina pouco abaixo do meio da folha. O
+ * bloco "PAGAMENTO VIA PIX" entra DEPOIS dele, na área livre do A4, e usa a
+ * mesma régua em pixels do modelo — continuando a contagem a partir de 422.
+ * Nada do formulário muda de lugar por causa dele: fatura com Pix e sem Pix
+ * têm o formulário idêntico, e o bloco simplesmente não é desenhado quando
+ * não há o que cobrar (paga, cancelada, Pix não configurado).
  */
 
 export interface InvoiceLogo {
@@ -81,6 +90,29 @@ export interface InvoicePdfInput {
     status: EffectiveInvoiceStatus;
     lastPaymentDate: string | null;
   };
+  /**
+   * Pix estático da fatura, já montado e conferido (`services/pix.service.ts`).
+   * `null` = sem bloco Pix: fatura paga, cancelada ou Pix não configurado.
+   */
+  pix: InvoicePdfPix | null;
+}
+
+export interface InvoicePdfPix {
+  /** "Pix Copia e Cola" — o mesmo texto que está dentro do QR Code. */
+  brCode: string;
+  /** QR Code em PNG. */
+  qrPng: Uint8Array;
+  merchantName: string;
+  merchantCity: string;
+  /** Tipo e chave formatados, ex.: `CNPJ 11.222.333/0001-81`. */
+  keyLabel: string;
+  /** Valor do BR Code (saldo em aberto), ex.: `1500.00`. */
+  amount: string;
+  /** Valor de face da fatura. */
+  invoiceAmount: string;
+  /** `true` quando há pagamento parcial e o QR cobra só o saldo. */
+  partial: boolean;
+  txid: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -869,6 +901,165 @@ function drawStamp({ page, fonts }: Canvas, status: EffectiveInvoiceStatus): voi
 }
 
 // ---------------------------------------------------------------------------
+// Bloco Pix (abaixo do formulário)
+// ---------------------------------------------------------------------------
+
+/** Topo do bloco: 18 px abaixo do fim do formulário (422). */
+const PIX_TOP = 440;
+/** Lado do QR Code: 140 px do modelo ≈ 113 pt ≈ 4 cm. */
+const PIX_QR_SIDE = 140;
+const PIX_LEFT = 14;
+const PIX_RIGHT = MODEL_WIDTH - 14;
+/** Corpo do "Pix Copia e Cola" em Courier. */
+const PIX_CODE_SIZE = 7.5;
+const PIX_NOTE_SIZE = 7;
+
+const PIX_NOTE =
+  'Pix estático: o pagamento é conferido e baixado manualmente pelo escritório. ' +
+  'Gerar ou ler este QR Code não confirma o pagamento.';
+
+/**
+ * Parte o BR Code em linhas de largura fixa.
+ *
+ * Por caractere, e não por palavra: o código tem espaços (no nome do
+ * beneficiário) que fazem parte dele, e a quebra por palavra os apagaria nas
+ * pontas das linhas. A Courier é monoespaçada, então todo caractere tem a
+ * mesma largura e a conta é exata.
+ */
+function chunkFixedWidth(text: string, font: PDFFont, size: number, width: number): string[] {
+  const perLine = Math.max(1, Math.floor(width / font.widthOfTextAtSize('0', size)));
+  const lines: string[] = [];
+
+  for (let start = 0; start < text.length; start += perLine) {
+    lines.push(text.slice(start, start + perLine));
+  }
+
+  return lines;
+}
+
+/**
+ * "PAGAMENTO VIA PIX": QR Code à esquerda, dados da cobrança à direita e, por
+ * baixo, o "Pix Copia e Cola" e o aviso de que a baixa é manual.
+ *
+ * O aviso não é enfeite: Pix estático não passa por banco nenhum, então o
+ * sistema não fica sabendo do pagamento. Quem recebe a fatura precisa saber
+ * que pagar não "dá baixa" sozinho — e o escritório, que ler o QR não prova
+ * nada.
+ */
+function drawPix(
+  { page, fonts }: Canvas,
+  input: InvoicePdfInput,
+  pix: InvoicePdfPix,
+  qr: PDFImage,
+  courier: PDFFont,
+): void {
+  const width = PIX_RIGHT - PIX_LEFT;
+
+  // As linhas de baixo são calculadas antes de desenhar: a moldura precisa
+  // saber a altura final do bloco.
+  const codeLines = chunkFixedWidth(pix.brCode, courier, PIX_CODE_SIZE, px(width));
+  const noteLines = wrap(PIX_NOTE, fonts.regular, PIX_NOTE_SIZE, px(width));
+
+  const codeLabelY = PIX_TOP + 16 + PIX_QR_SIDE + 18;
+  const codeTop = codeLabelY + 3;
+  const codeBottom = codeTop + (codeLines.length * PIX_CODE_SIZE * LEADING) / S;
+  const noteTop = codeBottom + 5;
+  const noteBottom = noteTop + (noteLines.length * PIX_NOTE_SIZE * LEADING) / S;
+  const bottom = noteBottom + 8;
+
+  // Moldura no mesmo cinza do formulário, com a faixa do título.
+  page.drawRectangle({
+    x: xAt(0),
+    y: yAt(bottom),
+    width: px(MODEL_WIDTH),
+    height: px(bottom - PIX_TOP),
+    color: PAPER,
+    borderColor: LINE,
+    borderWidth: 1,
+  });
+  page.drawRectangle({ x: xAt(0), y: yAt(PIX_TOP + 14), width: px(MODEL_WIDTH), height: px(14), color: BAND });
+  hline(page, 0, MODEL_WIDTH, PIX_TOP + 14);
+
+  drawText(page, fonts, 'PAGAMENTO VIA PIX', {
+    x: MODEL_WIDTH / 2,
+    y: PIX_TOP + 11.5,
+    size: 9.75,
+    bold: true,
+    align: 'center',
+  });
+
+  // QR Code: fundo branco em volta, para o leitor do celular achar a borda
+  // mesmo numa impressão com o cinza do formulário.
+  const qrTop = PIX_TOP + 16 + 4;
+  page.drawRectangle({
+    x: xAt(PIX_LEFT),
+    y: yAt(qrTop + PIX_QR_SIDE),
+    width: px(PIX_QR_SIDE),
+    height: px(PIX_QR_SIDE),
+    color: WHITE,
+  });
+  page.drawImage(qr, {
+    x: xAt(PIX_LEFT),
+    y: yAt(qrTop + PIX_QR_SIDE),
+    width: px(PIX_QR_SIDE),
+    height: px(PIX_QR_SIDE),
+  });
+
+  // Dados ao lado do QR: rótulo em preto, valor em azul-marinho, como os
+  // campos preenchidos do formulário.
+  const labelX = PIX_LEFT + PIX_QR_SIDE + 16;
+  const valueX = labelX + 128;
+  const valueWidth = PIX_RIGHT - valueX;
+  const label = { x: labelX, size: 7.5, bold: true };
+  const value = { x: valueX, size: 7.5, bold: true, color: NAVY, maxWidth: valueWidth, minSize: 5.5 };
+
+  const rows: Array<{ label: string; value: string; y: number }> = [
+    { label: 'Beneficiário:', value: pix.merchantName, y: qrTop + 14 },
+    { label: 'Cidade:', value: pix.merchantCity, y: qrTop + 31 },
+    { label: 'Chave Pix:', value: pix.keyLabel, y: qrTop + 48 },
+    { label: 'Identificação (TXID):', value: pix.txid, y: qrTop + 103 },
+    { label: 'Fatura nº:', value: input.invoice.number, y: qrTop + 120 },
+    { label: 'Vencimento:', value: formatIsoDateBr(input.invoice.dueDate), y: qrTop + 137 },
+  ];
+
+  for (const row of rows) {
+    drawText(page, fonts, row.label, { ...label, y: row.y });
+    drawText(page, fonts, row.value, { ...value, y: row.y });
+  }
+
+  // O valor é o que o pagador confere no app do banco: maior e em destaque.
+  // Com pagamento parcial, o QR cobra só o saldo — e o documento diz isso.
+  const amountY = qrTop + 70;
+  drawText(page, fonts, pix.partial ? 'Valor do saldo em aberto (R$):' : 'Valor (R$):', {
+    ...label,
+    y: amountY,
+    maxWidth: valueX - labelX - 4,
+    minSize: 6,
+  });
+  drawText(page, fonts, formatMoneyBr(pix.amount), { ...value, y: amountY + 1, size: 12, minSize: 8 });
+
+  if (pix.partial) {
+    drawText(
+      page,
+      fonts,
+      `Valor da fatura: R$ ${formatMoneyBr(pix.invoiceAmount)} — o QR Code cobra só o saldo ` +
+        'em aberto.',
+      { x: valueX, y: amountY + 15, size: 6.5, maxWidth: valueWidth, minSize: 5 },
+    );
+  }
+
+  // "Pix Copia e Cola": o mesmo texto do QR, para quem paga pelo computador.
+  drawText(page, fonts, 'Pix Copia e Cola:', { x: PIX_LEFT, y: codeLabelY, size: 7.5, bold: true });
+
+  // Direto no `page.drawText`, sem `clean()`: aquele junta e apara espaços, e
+  // um espaço do código que caísse na ponta de uma linha sumiria. O BR Code é
+  // ASCII puro, que a Courier tem inteiro.
+  drawLines(page, courier, codeLines, PIX_CODE_SIZE, PIX_LEFT, codeTop, BLACK);
+
+  drawLines(page, fonts.regular, noteLines, PIX_NOTE_SIZE, PIX_LEFT, noteTop, NAVY);
+}
+
+// ---------------------------------------------------------------------------
 // Documento
 // ---------------------------------------------------------------------------
 
@@ -917,6 +1108,14 @@ export async function renderInvoicePdf(input: InvoicePdfInput): Promise<Uint8Arr
   drawPaymentBar(canvas, input);
   drawStub(canvas, input);
   drawGrid(canvas);
+
+  // Depois do formulário e fora dele. A Courier só entra no arquivo quando há
+  // Pix: fatura sem bloco não carrega fonte que não usa.
+  if (input.pix) {
+    const qr = await pdf.embedPng(input.pix.qrPng);
+    const courier = await pdf.embedFont(StandardFonts.Courier);
+    drawPix(canvas, input, input.pix, qr, courier);
+  }
 
   return pdf.save();
 }

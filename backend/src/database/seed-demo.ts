@@ -1,7 +1,20 @@
-import { ClientStatus, ContractStatus, InvoiceStatus, PaymentMethod } from '@prisma/client';
+import {
+  ClientStatus,
+  ContractStatus,
+  InvoiceStatus,
+  PaymentMethod,
+  type Prisma,
+} from '@prisma/client';
 
 import { env } from '../config/env.js';
 import { prisma, disconnectDatabase } from '../config/prisma.js';
+import {
+  CLIENT_SNAPSHOT_SELECT,
+  buildClientSnapshot,
+  buildContractSnapshot,
+  toJson,
+} from '../services/invoice-snapshot.js';
+import { contractCompetenceKey } from '../utils/competence.js';
 import { addDays, addMonths, isoDateToUtc, startOfMonth, today } from '../utils/date.js';
 
 /**
@@ -332,6 +345,11 @@ async function wipeDemoData(): Promise<void> {
   // Ordem obrigatória: as chaves estrangeiras usam onDelete Restrict, então
   // os filhos têm de sair antes dos pais. A tabela `users` não é tocada — o
   // administrador criado pelo seed principal permanece.
+  //
+  // Os lotes saem primeiro (os itens vão junto, em cascata): um lote antigo
+  // apontando para clientes e faturas que deixaram de existir só confundiria
+  // quem abre a tela de lotes depois de recriar a demonstração.
+  await prisma.invoiceBatch.deleteMany();
   await prisma.payment.deleteMany();
   await prisma.invoice.deleteMany();
   await prisma.contract.deleteMany();
@@ -383,6 +401,8 @@ async function main(): Promise<void> {
 
   // --- Clientes ------------------------------------------------------------
   const clientIds: string[] = [];
+  // Cópia de cada cliente para gravar nas faturas, como a emissão faz.
+  const clientSnapshots: Prisma.InputJsonObject[] = [];
 
   for (const seed of CLIENTS) {
     const createdAt = isoDateToUtc(addMonths(startOfMonth(REFERENCE_DATE), -seed.createdMonthsAgo));
@@ -409,10 +429,11 @@ async function main(): Promise<void> {
         status: seed.status,
         createdAt,
       },
-      select: { id: true },
+      select: { id: true, ...CLIENT_SNAPSHOT_SELECT },
     });
 
     clientIds.push(client.id);
+    clientSnapshots.push(toJson(buildClientSnapshot(client)));
   }
 
   console.info(`  ${clientIds.length} clientes criados.`);
@@ -433,7 +454,8 @@ async function main(): Promise<void> {
 
   for (const [contractIndex, seed] of CONTRACTS.entries()) {
     const clientId = clientIds[seed.clientIndex];
-    if (!clientId) continue;
+    const clientSnapshot = clientSnapshots[seed.clientIndex];
+    if (!clientId || !clientSnapshot) continue;
 
     const startDate = addMonths(startOfMonth(REFERENCE_DATE), -seed.startMonthsAgo);
     const endDate = seed.endInDays === null ? null : addDays(REFERENCE_DATE, seed.endInDays);
@@ -449,8 +471,10 @@ async function main(): Promise<void> {
         dueDay: seed.dueDay,
         status: seed.status,
       },
-      select: { id: true },
+      select: { id: true, number: true, serviceType: true },
     });
+
+    const contractSnapshot = toJson(buildContractSnapshot(contract));
 
     contractCount += 1;
 
@@ -466,6 +490,21 @@ async function main(): Promise<void> {
       invoiceNumber += 1;
       const dueDate = dueDateFor(monthStart, seed.dueDay);
       const amount = seed.monthlyValue;
+
+      // Competência e cópias da emissão, como a emissão de verdade grava: a
+      // demonstração também mostra o contrato "já faturado no mês" no lote e
+      // o PDF com o destinatário da emissão. A cancelada não ocupa a chave.
+      const competence = monthStart.slice(0, 7);
+      const issued = (status: InvoiceStatus) => ({
+        competence,
+        contractCompetenceKey: contractCompetenceKey({
+          contractId: contract.id,
+          competence,
+          status,
+        }),
+        clientSnapshot,
+        contractSnapshot,
+      });
 
       // Decide o desfecho da fatura de forma determinística:
       //  • meses anteriores ao corrente -> pagas (exceto os casos de borda abaixo)
@@ -485,6 +524,7 @@ async function main(): Promise<void> {
             issueDate: isoDateToUtc(monthStart),
             dueDate: isoDateToUtc(dueDate),
             status: InvoiceStatus.CANCELLED,
+            ...issued(InvoiceStatus.CANCELLED),
           },
         });
         cancelledInvoices += 1;
@@ -505,6 +545,7 @@ async function main(): Promise<void> {
             issueDate: isoDateToUtc(monthStart),
             dueDate: isoDateToUtc(dueDate),
             status: InvoiceStatus.PENDING,
+            ...issued(InvoiceStatus.PENDING),
           },
         });
         overdueInvoices += 1;
@@ -526,6 +567,7 @@ async function main(): Promise<void> {
             issueDate: isoDateToUtc(monthStart),
             dueDate: isoDateToUtc(dueDate),
             status: InvoiceStatus.PENDING,
+            ...issued(InvoiceStatus.PENDING),
           },
           select: { id: true },
         });
@@ -571,6 +613,7 @@ async function main(): Promise<void> {
             issueDate: isoDateToUtc(monthStart),
             dueDate: isoDateToUtc(currentDueDate),
             status: InvoiceStatus.PENDING,
+            ...issued(InvoiceStatus.PENDING),
           },
         });
 
@@ -596,6 +639,7 @@ async function main(): Promise<void> {
           issueDate: isoDateToUtc(monthStart),
           dueDate: isoDateToUtc(dueDate),
           status: InvoiceStatus.PAID,
+          ...issued(InvoiceStatus.PAID),
         },
         select: { id: true },
       });
